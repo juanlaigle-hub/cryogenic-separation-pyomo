@@ -70,7 +70,7 @@ h1{font-size:18px;line-height:1.2;margin:0 0 6px;text-wrap:balance}
       <button class="btn" id="bReset">Reset view</button>
     </div>
     <div id="info"><h2>Complete plant, one model</h2><p>Heat-exchanger trains, separator, turboexpander and compressor, demethanizer and side reboilers are all coupled in the same Pyomo model.</p></div>
-    <p class="foot">Representative layout; not the real plant geometry. · <a href="https://github.com/juanlaigle-hub/cryogenic-separation-pyomo">Repository</a></p>
+    <p class="foot">Representative layout; not the real plant geometry. Landscape: <a href="https://polyhaven.com/a/dry_hay_field">Poly Haven</a> (CC0). · <a href="https://github.com/juanlaigle-hub/cryogenic-separation-pyomo">Repository</a></p>
   </div>
   <button class="btn collapse" id="bMin">Hide panel</button>
 </aside>
@@ -82,6 +82,7 @@ import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { CSS2DRenderer, CSS2DObject } from './vendor/CSS2DRenderer.js';
 import { RoomEnvironment } from './vendor/RoomEnvironment.js';
+import { GroundProjectedSkybox } from './vendor/GroundProjectedSkybox.js';
 
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const host = document.getElementById('scene');
@@ -105,7 +106,7 @@ const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xd5dfe8, 90, 190);
 scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(renderer), 0.04).texture;
 
-const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 500);
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 2000);
 const HOME = { pos: new THREE.Vector3(-42, 40, 62), target: new THREE.Vector3(-6, 8, -12) };
 const homePos = () => { const a = innerWidth / innerHeight, k = a < 1 ? 0.95 / a : a < 1.4 ? 1.25 : 1; return HOME.target.clone().add(HOME.pos.clone().sub(HOME.target).multiplyScalar(k)); };
 camera.position.copy(homePos());
@@ -161,7 +162,7 @@ const TEX = (() => {
     deck: () => make(512, 512, (x, w, h) => { x.fillStyle = '#9aa1a6'; x.fillRect(0, 0, w, h); speckle(x, w, h, 6000, 150, 60, .4); x.strokeStyle = 'rgba(70,75,80,.5)'; for (let i = 0; i < 16; i++) { x.beginPath(); x.moveTo(0, i * h / 16); x.lineTo(w, i * h / 16); x.stroke(); } }),
     concrete: (rx, ry) => make(512, 512, (x, w, h) => { x.fillStyle = '#b9b7b2'; x.fillRect(0, 0, w, h); speckle(x, w, h, 14000, 180, 60, .35); streaks(x, w, h, 40, 0, h * .6, .12); }, rx, ry),
     gravel: (rx, ry) => make(512, 512, (x, w, h) => { x.fillStyle = '#8d8a84'; x.fillRect(0, 0, w, h); speckle(x, w, h, 30000, 140, 90, .55); }, rx, ry),
-    ground: () => make(512, 512, (x, w, h) => { x.fillStyle = '#7d8183'; x.fillRect(0, 0, w, h); speckle(x, w, h, 26000, 125, 50, .35); }, 60, 60),
+    ground: () => make(512, 512, (x, w, h) => { x.fillStyle = '#8b8476'; x.fillRect(0, 0, w, h); speckle(x, w, h, 26000, 130, 55, .35); }, 60, 60),
     clad: (rx, ry) => make(512, 256, (x, w, h) => {            // aluminium jacketing: overlaps, seams and rivets
       x.fillStyle = '#c7ccd0'; x.fillRect(0, 0, w, h); speckle(x, w, h, 5000, 200, 40, .25);
       const gr = x.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, 'rgba(255,255,255,.25)'); gr.addColorStop(1, 'rgba(0,0,0,.08)'); x.fillStyle = gr; x.fillRect(0, 0, w, h);
@@ -198,8 +199,21 @@ const M = {
   bolt: new THREE.MeshStandardMaterial({ color: 0x5c6166, roughness: .4, metalness: .8 }),
 };
 
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), M.ground);
-ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+// Plant plot: gravel area that fades into the landscape photo at its edge
+const plotFade = (() => { const c = document.createElement('canvas'); c.width = c.height = 512; const x = c.getContext('2d');
+  const g = x.createRadialGradient(256, 256, 170, 256, 256, 256); g.addColorStop(0, '#fff'); g.addColorStop(1, '#000');
+  x.fillStyle = g; x.fillRect(0, 0, 512, 512); return new THREE.CanvasTexture(c); })();
+M.ground.alphaMap = plotFade; M.ground.transparent = true; M.ground.depthWrite = false; M.ground.map.repeat.set(16, 16);
+const ground = new THREE.Mesh(new THREE.CircleGeometry(95, 96), M.ground);
+ground.rotation.x = -Math.PI / 2; ground.position.set(0, .01, -10); ground.receiveShadow = true; scene.add(ground);
+// Real landscape: CC0 panorama "Dry Hay Field" (Poly Haven), projected onto the ground around the plant
+new THREE.TextureLoader().load('./landscape/dry_hay_field_4k.jpg', tex => {
+  tex.mapping = THREE.EquirectangularReflectionMapping; tex.colorSpace = THREE.SRGBColorSpace;
+  const sky = new GroundProjectedSkybox(tex, { height: 40, radius: 600 });
+  sky.scale.setScalar(650); sky.position.set(0, 0, -10); sky.rotation.y = 1.2; scene.add(sky);
+  scene.background = null; scene.fog = null;
+  scene.environment = new THREE.PMREMGenerator(renderer).fromEquirectangular(tex).texture;
+});
 
 // ---------- helpers ----------
 const pickables = [];
@@ -725,7 +739,7 @@ function loop() {
   requestAnimationFrame(loop);
   if (flowOn) placeFlows(reduced ? 0 : clock.getElapsedTime());
   controls.update();
-  { const d = camera.position.distanceTo(controls.target); scene.fog.near = d * 1.1; scene.fog.far = d * 2.8; }
+  if (scene.fog) { const d = camera.position.distanceTo(controls.target); scene.fog.near = d * 1.1; scene.fog.far = d * 2.8; }
   renderer.render(scene, camera); labelRenderer.render(scene, camera);
 }
 placeFlows(0); loop();
