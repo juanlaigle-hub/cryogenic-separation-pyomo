@@ -80,6 +80,7 @@ h1{font-size:18px;line-height:1.2;margin:0 0 6px;text-wrap:balance}
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { CSS2DRenderer, CSS2DObject } from './vendor/CSS2DRenderer.js';
+import { RoomEnvironment } from './vendor/RoomEnvironment.js';
 
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const host = document.getElementById('scene');
@@ -91,6 +92,7 @@ renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.85;
 host.appendChild(renderer.domElement);
 
 const labelRenderer = new CSS2DRenderer();
@@ -99,9 +101,8 @@ Object.assign(labelRenderer.domElement.style, { position: 'fixed', inset: '0', p
 host.appendChild(labelRenderer.domElement);
 
 const scene = new THREE.Scene();
-const applyBg = () => { const c = new THREE.Color(css('--bg')); scene.background = c; scene.fog = new THREE.Fog(c, 90, 190); };
-applyBg();
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyBg);
+scene.fog = new THREE.Fog(0xd5dfe8, 90, 190);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(renderer), 0.04).texture;
 
 const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 500);
 const HOME = { pos: new THREE.Vector3(-42, 40, 62), target: new THREE.Vector3(-6, 8, -12) };
@@ -114,8 +115,8 @@ controls.maxPolarAngle = Math.PI * 0.49;
 controls.minDistance = 10; controls.maxDistance = 140;
 controls.autoRotateSpeed = 0.6;
 
-scene.add(new THREE.HemisphereLight(0xdfeaf5, 0x4a4a40, 0.9));
-const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+scene.add(new THREE.HemisphereLight(0xdfeaf5, 0x4a4a40, 0.35));
+const sun = new THREE.DirectionalLight(0xfff4e5, 2.4);
 sun.position.set(-30, 60, 35);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -123,9 +124,52 @@ Object.assign(sun.shadow.camera, { left: -75, right: 75, top: 75, bottom: -75, n
 scene.add(sun);
 
 // ---------- materials ----------
+// ---------- procedural textures (no image files) ----------
+const TEX = (() => {
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const make = (w, h, draw, rx = 1, ry = 1) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); draw(x, w, h);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    if (rx !== 1 || ry !== 1) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); }
+    return t;
+  };
+  const speckle = (x, w, h, n, base, spread, a) => { for (let i = 0; i < n; i++) { const v = base + (rnd() - .5) * spread; x.fillStyle = `rgba(${v},${v},${v},${a})`; x.fillRect(rnd() * w, rnd() * h, 1 + rnd() * 2, 1 + rnd() * 2); } };
+  const streaks = (x, w, h, n, y0, len, a) => { for (let i = 0; i < n; i++) { const sx = rnd() * w, l = len * (.4 + rnd()); const gr = x.createLinearGradient(0, y0, 0, y0 + l); gr.addColorStop(0, `rgba(90,80,70,${a * rnd()})`); gr.addColorStop(1, 'rgba(90,80,70,0)'); x.fillStyle = gr; x.fillRect(sx, y0, 1 + rnd() * 3, l); } };
+  const seam = 'rgba(120,125,130,.55)';
+  return {
+    sphere: () => make(2048, 1024, (x, w, h) => {              // equirectangular: petal + crown plates
+      x.fillStyle = '#eef0f1'; x.fillRect(0, 0, w, h); speckle(x, w, h, 9000, 225, 30, .25);
+      x.strokeStyle = seam; x.lineWidth = 2;
+      for (const v of [.14, .32, .5, .68, .86]) { x.beginPath(); x.moveTo(0, v * h); x.lineTo(w, v * h); x.stroke(); }
+      const bands = [[.14, .32, 16], [.32, .5, 24], [.5, .68, 24], [.68, .86, 16]];
+      bands.forEach(([a, b, n], k) => { for (let i = 0; i < n; i++) { const u = (i + (k % 2) * .5) / n * w; x.beginPath(); x.moveTo(u, a * h); x.lineTo(u, b * h); x.stroke(); } });
+      streaks(x, w, h, 220, .5 * h, h * .25, .18);              // rain marks below the equator
+      const gr = x.createLinearGradient(0, .75 * h, 0, h); gr.addColorStop(0, 'rgba(110,100,90,0)'); gr.addColorStop(1, 'rgba(110,100,90,.35)'); x.fillStyle = gr; x.fillRect(0, .75 * h, w, .25 * h);
+    }),
+    tankShell: (hgt) => make(2048, 1024, (x, w, h) => {           // welded courses with staggered vertical seams
+      x.fillStyle = '#eceeef'; x.fillRect(0, 0, w, h); speckle(x, w, h, 9000, 222, 30, .25);
+      const courses = Math.max(3, Math.round(hgt / 2.4)), n = 10; x.strokeStyle = seam; x.lineWidth = 2;
+      for (let c = 0; c < courses; c++) {
+        const y0 = c * h / courses; x.beginPath(); x.moveTo(0, y0); x.lineTo(w, y0); x.stroke();
+        for (let i = 0; i < n; i++) { const u = (i + (c % 2) * .5) / n * w; x.beginPath(); x.moveTo(u, y0); x.lineTo(u, y0 + h / courses); x.stroke(); }
+      }
+      streaks(x, w, h, 260, 0, h * .45, .2);
+      const gr = x.createLinearGradient(0, .82 * h, 0, h); gr.addColorStop(0, 'rgba(100,90,80,0)'); gr.addColorStop(1, 'rgba(100,90,80,.4)'); x.fillStyle = gr; x.fillRect(0, .82 * h, w, .18 * h);
+    }),
+    roof: () => make(1024, 512, (x, w, h) => { x.fillStyle = '#e4e6e7'; x.fillRect(0, 0, w, h); speckle(x, w, h, 5000, 215, 40, .3); x.strokeStyle = seam; x.lineWidth = 2; for (let i = 0; i < 24; i++) { const u = i / 24 * w; x.beginPath(); x.moveTo(u, 0); x.lineTo(u, h); x.stroke(); } }),
+    deck: () => make(512, 512, (x, w, h) => { x.fillStyle = '#9aa1a6'; x.fillRect(0, 0, w, h); speckle(x, w, h, 6000, 150, 60, .4); x.strokeStyle = 'rgba(70,75,80,.5)'; for (let i = 0; i < 16; i++) { x.beginPath(); x.moveTo(0, i * h / 16); x.lineTo(w, i * h / 16); x.stroke(); } }),
+    concrete: (rx, ry) => make(512, 512, (x, w, h) => { x.fillStyle = '#b9b7b2'; x.fillRect(0, 0, w, h); speckle(x, w, h, 14000, 180, 60, .35); streaks(x, w, h, 40, 0, h * .6, .12); }, rx, ry),
+    gravel: (rx, ry) => make(512, 512, (x, w, h) => { x.fillStyle = '#8d8a84'; x.fillRect(0, 0, w, h); speckle(x, w, h, 30000, 140, 90, .55); }, rx, ry),
+    ground: () => make(512, 512, (x, w, h) => { x.fillStyle = '#7d8183'; x.fillRect(0, 0, w, h); speckle(x, w, h, 26000, 125, 50, .35); }, 60, 60),
+    sky: () => make(16, 512, (x, w, h) => { const gr = x.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, '#7ea4c9'); gr.addColorStop(.55, '#c9d8e6'); gr.addColorStop(1, '#e6ebef'); x.fillStyle = gr; x.fillRect(0, 0, w, h); }),
+  };
+})();
+
+
+scene.background = TEX.sky();
 const M = {
-  ground: new THREE.MeshStandardMaterial({ color: 0x8f969b, roughness: 1 }),
-  pad: new THREE.MeshStandardMaterial({ color: 0xb9bdbf, roughness: .95 }),
+  ground: new THREE.MeshStandardMaterial({ map: TEX.ground(), roughness: 1, envMapIntensity: .25 }),
+  pad: new THREE.MeshStandardMaterial({ map: TEX.concrete(2, 2), roughness: .95 }),
   insul: new THREE.MeshStandardMaterial({ color: 0xe9ecee, roughness: .55, metalness: .15 }),
   steel: new THREE.MeshStandardMaterial({ color: 0x9aa6b0, roughness: .35, metalness: .75 }),
   dark: new THREE.MeshStandardMaterial({ color: 0x4b5660, roughness: .5, metalness: .6 }),
@@ -137,7 +181,6 @@ const M = {
 
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), M.ground);
 ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
-const grid = new THREE.GridHelper(120, 60, 0x7d858a, 0x858d92); grid.position.y = 0.01; scene.add(grid);
 
 // ---------- helpers ----------
 const pickables = [];
@@ -268,47 +311,153 @@ reboiler('RB8', trayY(8), 'RB8 · bottom reboiler', 'External heat duty Qreb, a 
 
 // ---------- product storage (background, not part of the model) ----------
 {
-  const white = new THREE.MeshStandardMaterial({ color: 0xf2f4f5, roughness: .4, metalness: .25 });
-  const leg = new THREE.MeshStandardMaterial({ color: 0x8a949c, roughness: .5, metalness: .6 });
-  const dike = new THREE.MeshStandardMaterial({ color: 0xa7abad, roughness: 1 });
   const g = new THREE.Group();
-  function bund(x0, x1, z0, z1) {           // containment wall around a tank area
-    const h = .9, t = .4, w = x1 - x0, d = z1 - z0;
-    const floor = box(w, .08, d, M.pad); floor.position.set((x0 + x1) / 2, .04, (z0 + z1) / 2); g.add(floor);
+  const paint = (map, rough = .5) => new THREE.MeshStandardMaterial({ map, roughness: rough, metalness: .08, envMapIntensity: .9 });
+  const legMat = new THREE.MeshStandardMaterial({ color: 0x9aa3aa, roughness: .45, metalness: .6 });
+  const fireproof = new THREE.MeshStandardMaterial({ map: TEX.concrete(1, 1), roughness: .95 });
+  const galv = new THREE.MeshStandardMaterial({ color: 0xb8bec3, roughness: .35, metalness: .8 });
+  const grating = new THREE.MeshStandardMaterial({ color: 0x8d969d, roughness: .6, metalness: .6 });
+  const yellowRail = new THREE.MeshStandardMaterial({ color: 0xe3b22d, roughness: .5, metalness: .2 });
+  const valveMat = new THREE.MeshStandardMaterial({ color: 0x2f5d8a, roughness: .5, metalness: .4 });
+  const concreteMat = new THREE.MeshStandardMaterial({ map: TEX.concrete(6, 2), roughness: .95 });
+
+  const tube = (pts, r, mat, closed = false) => {
+    const c = new THREE.CatmullRomCurve3(pts, closed);
+    const m = shade(new THREE.Mesh(new THREE.TubeGeometry(c, Math.max(24, pts.length * 6), r, 8, closed), mat)); g.add(m); return m;
+  };
+  const rod = (a, b, r, mat) => {
+    const m = shade(new THREE.Mesh(new THREE.CylinderGeometry(r, r, a.distanceTo(b), 8), mat));
+    m.position.copy(a).lerp(b, .5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize()); g.add(m); return m;
+  };
+  const railRing = (x, y, z, r, posts = 16) => {
+    for (const dy of [.55, 1.05]) { const t = shade(new THREE.Mesh(new THREE.TorusGeometry(r, .035, 6, 64), yellowRail)); t.rotation.x = Math.PI / 2; t.position.set(x, y + dy, z); g.add(t); }
+    for (let i = 0; i < posts; i++) { const a = i * Math.PI * 2 / posts; const p = cyl(.03, 1.05, yellowRail, 6); p.position.set(x + Math.cos(a) * r, y + .52, z + Math.sin(a) * r); g.add(p); }
+  };
+  const nozzle = (pos, dir, len = 1.2, r = .22) => {     // pipe stub + flange + valve
+    const end = pos.clone().addScaledVector(dir, len);
+    rod(pos, end, r, galv);
+    const f = shade(new THREE.Mesh(new THREE.CylinderGeometry(r * 1.6, r * 1.6, .08, 16), galv));
+    f.position.copy(end); f.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir); g.add(f);
+    const v = box(r * 2.4, r * 2.4, r * 2.4, valveMat); v.position.copy(end).addScaledVector(dir, r * 1.4); g.add(v);
+    const w = shade(new THREE.Mesh(new THREE.TorusGeometry(r * 1.3, .03, 6, 20), yellowRail)); w.position.copy(v.position).add(new THREE.Vector3(0, r * 2.2, 0)); w.rotation.x = Math.PI / 2; g.add(w);
+  };
+  function bund(x0, x1, z0, z1) {
+    const w = x1 - x0, d = z1 - z0;
+    const floor = shade(new THREE.Mesh(new THREE.BoxGeometry(w, .08, d), new THREE.MeshStandardMaterial({ map: TEX.gravel(w / 6, d / 6), roughness: 1 })));
+    floor.position.set((x0 + x1) / 2, .04, (z0 + z1) / 2); g.add(floor);
+    const h = 1.1, t = .35;
     for (const [bx, bz, bw, bd] of [[(x0 + x1) / 2, z0, w, t], [(x0 + x1) / 2, z1, w, t], [x0, (z0 + z1) / 2, t, d], [x1, (z0 + z1) / 2, t, d]]) {
-      const b = box(bw, h, bd, dike); b.position.set(bx, h / 2, bz); g.add(b);
+      const b = box(bw, h, bd, concreteMat); b.position.set(bx, h / 2, bz); g.add(b);
     }
   }
-  function sphere(x, z, r) {                // pressurized sphere on legs (light products)
-    const y = r + 2.2;
-    const s = shade(new THREE.Mesh(new THREE.SphereGeometry(r, 40, 24), white)); s.position.set(x, y, z); g.add(s);
-    const belt = shade(new THREE.Mesh(new THREE.TorusGeometry(r * 1.005, .08, 6, 48), leg)); belt.rotation.x = Math.PI / 2; belt.position.set(x, y, z); g.add(belt);
-    const n = 8;
+
+  // Horton sphere: legs tangent at the equator with fireproofing and X-bracing,
+  // stair flight to an equator landing, curved stair along a meridian to the top platform.
+  function sphere(cx, cz, r, stairAngle) {
+    const yc = r + 2.6, n = r > 5 ? 10 : 8;
+    const s = shade(new THREE.Mesh(new THREE.SphereGeometry(r, 96, 64), paint(TEX.sphere(), .42)));
+    s.position.set(cx, yc, cz); g.add(s);
+    const belt = shade(new THREE.Mesh(new THREE.TorusGeometry(r + .02, .1, 8, 96), legMat)); belt.rotation.x = Math.PI / 2; belt.position.set(cx, yc, cz); g.add(belt);
+    const legs = [];
     for (let i = 0; i < n; i++) {
-      const a = i * Math.PI * 2 / n, c = cyl(.22, y, leg, 10);
-      c.position.set(x + Math.cos(a) * r * .98, y / 2, z + Math.sin(a) * r * .98); g.add(c);
+      const a = i * Math.PI * 2 / n + Math.PI / n, x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+      const L = cyl(.26, yc, legMat, 14); L.position.set(x, yc / 2, z); g.add(L);
+      const fp = box(.75, 2.4, .75, fireproof); fp.position.set(x, 1.2, z); g.add(fp);
+      const bp = box(1.1, .15, 1.1, concreteMat); bp.position.set(x, .08, z); g.add(bp);
+      legs.push(new THREE.Vector3(x, 0, z));
     }
-    const stair = cyl(.08, y + r, M.rail, 6); stair.position.set(x + r + .6, (y + r) / 2, z); g.add(stair);
-    const top = shade(new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, .1, 20), M.rail)); top.position.set(x, y + r + .05, z); g.add(top);
+    for (let i = 0; i < n; i++) {                       // X-bracing between neighbouring legs
+      const A = legs[i], B = legs[(i + 1) % n], lo = 2.7, hi = yc - 1.4;
+      rod(new THREE.Vector3(A.x, lo, A.z), new THREE.Vector3(B.x, hi, B.z), .05, legMat);
+      rod(new THREE.Vector3(A.x, hi, A.z), new THREE.Vector3(B.x, lo, B.z), .05, legMat);
+    }
+    // top platform, railing, relief valves, deluge ring
+    const top = yc + r;
+    const plat = shade(new THREE.Mesh(new THREE.CylinderGeometry(1.8, 1.8, .12, 32), grating)); plat.position.set(cx, top + .1, cz); g.add(plat);
+    railRing(cx, top + .1, cz, 1.75, 12);
+    for (const dx of [-.5, .5]) { const v = cyl(.16, .9, valveMat, 12); v.position.set(cx + dx, top + .6, cz - .4); g.add(v); }
+    const dr = r * Math.sin(.45);
+    const ring = shade(new THREE.Mesh(new THREE.TorusGeometry(dr + .15, .06, 6, 64), new THREE.MeshStandardMaterial({ color: 0xb33a2e, roughness: .5 })));
+    ring.rotation.x = Math.PI / 2; ring.position.set(cx, yc + r * Math.cos(.45) + .1, cz); g.add(ring);
+    // bottom outlet to ground
+    rod(new THREE.Vector3(cx, yc - r, cz), new THREE.Vector3(cx, .8, cz), .2, galv);
+    nozzle(new THREE.Vector3(cx, .8, cz), new THREE.Vector3(0, 0, 1), 2.2, .2);
+    // stairs: straight flight from the ground to a landing at 50 deg from the top, then a walkable meridian arc
+    const dir = new THREE.Vector3(Math.cos(stairAngle), 0, Math.sin(stairAngle));
+    const side = new THREE.Vector3(-dir.z, 0, dir.x);
+    const R = r + .55, th0 = 50 * Math.PI / 180, th1 = .3;
+    const onArc = (th, off = 0, dy = 0) => new THREE.Vector3(cx, yc + R * Math.cos(th) + dy, cz).addScaledVector(dir, R * Math.sin(th)).addScaledVector(side, off);
+    const land = onArc(th0).addScaledVector(dir, .9);
+    // the straight flight runs tangentially (along `side`) so it stays inside the dike
+    const top0 = land.clone().addScaledVector(side, -.9);
+    const foot = top0.clone().setY(0).addScaledVector(side, -top0.y / Math.tan(42 * Math.PI / 180));
+    for (const o of [-.55, .55]) {
+      rod(foot.clone().addScaledVector(dir, o), top0.clone().addScaledVector(dir, o), .06, galv);
+      rod(foot.clone().addScaledVector(dir, o * 1.05).setY(1), top0.clone().addScaledVector(dir, o * 1.05).setY(top0.y + 1), .03, yellowRail);
+    }
+    const nSteps = Math.round(top0.y / .2);
+    for (let i = 1; i < nSteps; i++) { const p = foot.clone().lerp(top0, i / nSteps); const st = box(1.1, .05, .28, grating); st.position.copy(p); st.lookAt(p.clone().add(dir)); g.add(st); }
+    const lp = box(1.8, .1, 1.8, grating); lp.position.copy(land); g.add(lp);
+    for (const o of [-.8, .8]) { const c = cyl(.12, land.y, legMat, 8); c.position.copy(land).addScaledVector(side, o).addScaledVector(dir, .6).setY(land.y / 2); g.add(c); }
+    const arc = (off, dy) => { const pts = []; for (let k = 0; k <= 24; k++) pts.push(onArc(th0 - k * (th0 - th1) / 24, off, dy)); return pts; };
+    for (const o of [-.55, .55]) { tube(arc(o, 0), .06, galv); tube(arc(o * 1.05, 1), .03, yellowRail); }
+    const sp = arc(0, 0);
+    for (let k = 1; k < sp.length; k++) { const st = box(1.1, .05, .3, grating); st.position.copy(sp[k]); st.lookAt(sp[k].clone().add(side)); g.add(st); }
   }
-  function tank(x, z, r, h) {               // atmospheric cylindrical tank with cone roof and spiral stair
-    const c = cyl(r, h, white, 48); c.position.set(x, h / 2, z); g.add(c);
-    const roof = shade(new THREE.Mesh(new THREE.ConeGeometry(r * 1.02, r * .25, 48), white)); roof.position.set(x, h + r * .125, z); g.add(roof);
-    for (const y of [h * .33, h * .66]) { const band = shade(new THREE.Mesh(new THREE.TorusGeometry(r + .02, .06, 6, 48), leg)); band.rotation.x = Math.PI / 2; band.position.set(x, y, z); g.add(band); }
-    const steps = 28;
+
+  // Atmospheric tank: welded shell courses, wind girder, helical stair with handrail,
+  // manway and nozzles near the base, concrete ringwall. floating=true: open top with floating roof.
+  function tank(cx, cz, r, h, floating, stairStart) {
+    const ring = shade(new THREE.Mesh(new THREE.CylinderGeometry(r + .5, r + .6, .5, 64), concreteMat)); ring.position.set(cx, .25, cz); g.add(ring);
+    const shellMat = paint(TEX.tankShell(h), .5); shellMat.side = THREE.DoubleSide;
+    const shell = shade(new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 96, 1, floating), shellMat)); shell.position.set(cx, .5 + h / 2, cz); g.add(shell);
+    const topY = .5 + h;
+    const angle = shade(new THREE.Mesh(new THREE.TorusGeometry(r, .07, 6, 96), legMat)); angle.rotation.x = Math.PI / 2; angle.position.set(cx, topY, cz); g.add(angle);
+    if (floating) {
+      const girder = shade(new THREE.Mesh(new THREE.RingGeometry(r, r + .9, 96), grating)); girder.material = grating.clone(); girder.material.side = THREE.DoubleSide;
+      girder.rotation.x = -Math.PI / 2; girder.position.set(cx, topY - 1.1, cz); g.add(girder);
+      const deckY = .5 + h * .55;
+      const deck = shade(new THREE.Mesh(new THREE.CylinderGeometry(r - .25, r - .25, .35, 96), new THREE.MeshStandardMaterial({ map: TEX.deck(), roughness: .7, metalness: .3 })));
+      deck.position.set(cx, deckY, cz); g.add(deck);
+      const seal = shade(new THREE.Mesh(new THREE.TorusGeometry(r - .15, .12, 6, 96), new THREE.MeshStandardMaterial({ color: 0x2b2b2b, roughness: .9 }))); seal.rotation.x = Math.PI / 2; seal.position.set(cx, deckY + .15, cz); g.add(seal);
+      const ga = stairStart + Math.PI * 1.25, gp = new THREE.Vector3(cx + Math.cos(ga) * (r - .3), topY, cz + Math.sin(ga) * (r - .3));
+      const foot = new THREE.Vector3(cx + Math.cos(ga) * r * .35, deckY + .2, cz + Math.sin(ga) * r * .35);
+      const s2 = new THREE.Vector3(-Math.sin(ga), 0, Math.cos(ga)).multiplyScalar(.4);
+      rod(gp.clone().add(s2), foot.clone().add(s2), .05, galv); rod(gp.clone().sub(s2), foot.clone().sub(s2), .05, galv);
+      for (let i = 1; i < 12; i++) { const p = gp.clone().lerp(foot, i / 12); rod(p.clone().add(s2), p.clone().sub(s2), .025, galv); }
+      const gplat = box(1.6, .1, 1.6, grating); gplat.position.copy(gp).add(new THREE.Vector3(Math.cos(ga) * .9, .05, Math.sin(ga) * .9)); g.add(gplat);
+      for (let k = 0; k < 6; k++) { const a = k * Math.PI / 3; const fc = box(.32, .45, .32, new THREE.MeshStandardMaterial({ color: 0xa8322a, roughness: .55 })); fc.position.set(cx + Math.cos(a) * (r + .2), topY - .45, cz + Math.sin(a) * (r + .2)); g.add(fc); }
+    } else {
+      const roofH = r * .18;
+      const roof = shade(new THREE.Mesh(new THREE.ConeGeometry(r + .05, roofH, 96, 1, true), paint(TEX.roof(), .55))); roof.material.side = THREE.DoubleSide; roof.position.set(cx, topY + roofH / 2, cz); g.add(roof);
+      railRing(cx, topY, cz, r - .15, 24);
+      const vent = cyl(.25, .6, galv, 12); vent.position.set(cx, topY + roofH + .2, cz); g.add(vent);
+    }
+    // helical stair: treads, inner/outer stringers and handrail
+    const R = r + .65, turns = .55, steps = Math.round(h / .21);
+    const helix = (rad, dy) => { const p = []; for (let i = 0; i <= 40; i++) { const t = i / 40, a = stairStart + t * turns * Math.PI * 2; p.push(new THREE.Vector3(cx + Math.cos(a) * rad, .5 + t * h + dy, cz + Math.sin(a) * rad)); } return p; };
+    tube(helix(r + .1, -.05), .05, galv); tube(helix(R + .55, -.05), .05, galv); tube(helix(R + .6, 1), .035, yellowRail);
     for (let i = 0; i < steps; i++) {
-      const a = Math.PI * .2 + i * (Math.PI * .9 / steps), y = (i + .5) * h / steps;
-      const st = box(.9, .08, .35, M.rail); st.position.set(x + Math.cos(a) * (r + .45), y, z + Math.sin(a) * (r + .45)); st.rotation.y = -a; g.add(st);
+      const t = (i + .5) / steps, a = stairStart + t * turns * Math.PI * 2;
+      const st = box(1.1, .05, .26, grating); st.position.set(cx + Math.cos(a) * (R + .15), .5 + t * h, cz + Math.sin(a) * (R + .15)); st.rotation.y = -a; g.add(st);
+      if (i % 6 === 0) { const p = cyl(.025, 1, yellowRail, 6); p.position.set(cx + Math.cos(a) * (R + .6), .5 + t * h + .5, cz + Math.sin(a) * (R + .6)); g.add(p); }
     }
-    const rail = shade(new THREE.Mesh(new THREE.TorusGeometry(r * .98, .05, 6, 48), M.rail)); rail.rotation.x = Math.PI / 2; rail.position.set(x, h + .6, z); g.add(rail);
+    // manway and nozzles near the base
+    const ma = stairStart - .6, mpos = new THREE.Vector3(cx + Math.cos(ma) * (r + .05), 1.4, cz + Math.sin(ma) * (r + .05));
+    const mw = shade(new THREE.Mesh(new THREE.CylinderGeometry(.45, .45, .12, 24), legMat)); mw.position.copy(mpos); mw.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(Math.cos(ma), 0, Math.sin(ma))); g.add(mw);
+    for (const da of [.9, 1.3]) { const a = stairStart - da; nozzle(new THREE.Vector3(cx + Math.cos(a) * r, 1.1, cz + Math.sin(a) * r), new THREE.Vector3(Math.cos(a), 0, Math.sin(a)), 1.3, .2); }
   }
-  // pressurized spheres: propane / butane / LPG (ethane usually leaves by pipeline)
-  bund(-30, 2, -46, -30);
-  for (const [x, z, r] of [[-24, -38, 5], [-12, -38, 5.5], [-3, -38, 4.5]]) sphere(x, z, r);
-  // cylindrical tanks: gasoline / condensate
-  bund(8, 42, -50, -28);
-  for (const [x, z, r, h] of [[15, -35, 5, 10], [30, -35, 6, 12], [15, -45, 3.5, 8], [30, -45.5, 3.5, 8]]) tank(x, z, r, h);
-  addUnit('STO', g, { title: 'Product storage', body: 'Pressurized spheres for LPG products and atmospheric tanks for natural gasoline. Ethane usually leaves by pipeline. Shown for context: storage is not part of the optimization model.' }, new THREE.Vector3(-12, 16.5, -38));
+
+  bund(-33, 8, -47, -29);
+  sphere(-25, -38.5, 5, Math.PI / 2 + .3);
+  sphere(-11.5, -38.5, 5.5, Math.PI / 2 + .2);
+  sphere(1, -38.5, 4.6, Math.PI / 2 - .3);
+  bund(10, 44, -53, -27);
+  tank(18, -35, 5.5, 11, true, Math.PI * .35);
+  tank(34, -35, 6.5, 12.5, true, Math.PI * .3);
+  tank(18, -47, 3.6, 8, false, Math.PI * .4);
+  tank(34, -47.5, 3.8, 8.5, false, Math.PI * .4);
+  addUnit('STO', g, { title: 'Product storage', body: 'Pressurized spheres for LPG products and atmospheric tanks (external floating roof and cone roof) for natural gasoline. Ethane usually leaves by pipeline. Shown for context: storage is not part of the optimization model.' }, new THREE.Vector3(-11.5, 19.5, -38.5));
 }
 
 // ---------- streams ----------
