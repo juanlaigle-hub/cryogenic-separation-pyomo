@@ -63,8 +63,9 @@ h1{font-size:18px;line-height:1.2;margin:0 0 6px;text-wrap:balance}
     <p class="sub">Every unit in this view is part of a single equation-oriented model, solved as one dynamic NLP with IPOPT. Hover or tap a unit to see what the model represents.</p>
     <ul class="legend" id="legend"></ul>
     <div class="row">
-      <button class="btn" id="bFlow" aria-pressed="true">Flow</button>
+      <button class="btn" id="bFlow" aria-pressed="false">Flow</button>
       <button class="btn" id="bLabels" aria-pressed="true">Labels</button>
+      <button class="btn" id="bReal" aria-pressed="true">Realistic piping</button>
       <button class="btn" id="bRotate" aria-pressed="false">Auto-rotate</button>
       <button class="btn" id="bReset">Reset view</button>
     </div>
@@ -161,6 +162,18 @@ const TEX = (() => {
     concrete: (rx, ry) => make(512, 512, (x, w, h) => { x.fillStyle = '#b9b7b2'; x.fillRect(0, 0, w, h); speckle(x, w, h, 14000, 180, 60, .35); streaks(x, w, h, 40, 0, h * .6, .12); }, rx, ry),
     gravel: (rx, ry) => make(512, 512, (x, w, h) => { x.fillStyle = '#8d8a84'; x.fillRect(0, 0, w, h); speckle(x, w, h, 30000, 140, 90, .55); }, rx, ry),
     ground: () => make(512, 512, (x, w, h) => { x.fillStyle = '#7d8183'; x.fillRect(0, 0, w, h); speckle(x, w, h, 26000, 125, 50, .35); }, 60, 60),
+    clad: (rx, ry) => make(512, 256, (x, w, h) => {            // aluminium jacketing: overlaps, seams and rivets
+      x.fillStyle = '#c7ccd0'; x.fillRect(0, 0, w, h); speckle(x, w, h, 5000, 200, 40, .25);
+      const gr = x.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, 'rgba(255,255,255,.25)'); gr.addColorStop(1, 'rgba(0,0,0,.08)'); x.fillStyle = gr; x.fillRect(0, 0, w, h);
+      x.fillStyle = 'rgba(80,85,90,.6)'; x.fillRect(0, 0, w, 3); x.fillRect(0, 0, 3, h);
+      x.fillStyle = 'rgba(60,60,60,.7)'; for (let i = 8; i < w; i += 32) x.fillRect(i, 7, 3, 3); for (let j = 16; j < h; j += 32) x.fillRect(7, j, 3, 3);
+    }, rx, ry),
+    panels: (rx, ry) => make(512, 512, (x, w, h) => {          // cold-box casing panels
+      x.fillStyle = '#7f95a8'; x.fillRect(0, 0, w, h); speckle(x, w, h, 8000, 120, 40, .25);
+      x.strokeStyle = 'rgba(40,50,60,.55)'; x.lineWidth = 3; x.strokeRect(2, 2, w - 4, h - 4);
+      x.fillStyle = 'rgba(30,35,40,.6)'; for (let i = 16; i < w; i += 40) { x.fillRect(i, 8, 4, 4); x.fillRect(i, h - 12, 4, 4); x.fillRect(8, i, 4, 4); x.fillRect(w - 12, i, 4, 4); }
+      streaks(x, w, h, 30, 0, h * .5, .12);
+    }, rx, ry),
     sky: () => make(16, 512, (x, w, h) => { const gr = x.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, '#7ea4c9'); gr.addColorStop(.55, '#c9d8e6'); gr.addColorStop(1, '#e6ebef'); x.fillStyle = gr; x.fillRect(0, 0, w, h); }),
   };
 })();
@@ -176,7 +189,13 @@ const M = {
   yellow: new THREE.MeshStandardMaterial({ color: 0xe0b43a, roughness: .6, metalness: .2 }),
   machine: new THREE.MeshStandardMaterial({ color: 0x3f7cac, roughness: .4, metalness: .5 }),
   rail: new THREE.MeshStandardMaterial({ color: 0xd9a62e, roughness: .6, metalness: .3 }),
-  coldbox: new THREE.MeshStandardMaterial({ color: 0x7f95a8, roughness: .6, metalness: .3 }),
+  coldbox: new THREE.MeshStandardMaterial({ map: TEX.panels(1, 1), roughness: .6, metalness: .3 }),
+  cladCol: new THREE.MeshStandardMaterial({ map: TEX.clad(3.4, 28), roughness: .38, metalness: .7 }),
+  cladSep: new THREE.MeshStandardMaterial({ map: TEX.clad(3, 10), roughness: .38, metalness: .7 }),
+  casing: new THREE.MeshStandardMaterial({ color: 0xa9b1b8, roughness: .3, metalness: .85 }),
+  paintBlue: new THREE.MeshStandardMaterial({ color: 0x2f6ea3, roughness: .45, metalness: .35 }),
+  beam: new THREE.MeshStandardMaterial({ color: 0x3d4650, roughness: .55, metalness: .5 }),
+  bolt: new THREE.MeshStandardMaterial({ color: 0x5c6166, roughness: .4, metalness: .8 }),
 };
 
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), M.ground);
@@ -215,6 +234,39 @@ function hShell(r, len, mat, axis = 'x') { // horizontal shell with heads
   if (axis === 'x') w.rotation.z = -Math.PI / 2; else w.rotation.x = Math.PI / 2;
   return w;
 }
+const BOLTS = [];                       // bolt transforms, instanced once at the end
+const Y = new THREE.Vector3(0, 1, 0);
+function flange(pos, dir, r, parent) {  // pipe flange pair with a bolt ring
+  const q = new THREE.Quaternion().setFromUnitVectors(Y, dir.clone().normalize());
+  const f = shade(new THREE.Mesh(new THREE.CylinderGeometry(r * 1.75, r * 1.75, .16, 24), M.steel)); f.position.copy(pos); f.quaternion.copy(q); parent.add(f);
+  const nb = r > .25 ? 12 : 8, side = new THREE.Vector3(1, 0, 0).applyQuaternion(q), side2 = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+  for (let i = 0; i < nb; i++) {
+    const a = i * Math.PI * 2 / nb, p = pos.clone().addScaledVector(side, Math.cos(a) * r * 1.45).addScaledVector(side2, Math.sin(a) * r * 1.45);
+    BOLTS.push(new THREE.Matrix4().compose(p, q, new THREE.Vector3(1, 1, 1)));
+  }
+}
+function rodBetween(a, b, r, mat, parent) {
+  const m = shade(new THREE.Mesh(new THREE.CylinderGeometry(r, r, a.distanceTo(b), 8), mat));
+  m.position.copy(a).lerp(b, .5); m.quaternion.setFromUnitVectors(Y, b.clone().sub(a).normalize()); parent.add(m); return m;
+}
+function iBeam(len, h, w, mat) {        // I-section extruded along x
+  const t = h * .12, s = new THREE.Shape();
+  s.moveTo(-w / 2, 0); s.lineTo(w / 2, 0); s.lineTo(w / 2, t); s.lineTo(t / 2, t); s.lineTo(t / 2, h - t); s.lineTo(w / 2, h - t); s.lineTo(w / 2, h);
+  s.lineTo(-w / 2, h); s.lineTo(-w / 2, h - t); s.lineTo(-t / 2, h - t); s.lineTo(-t / 2, t); s.lineTo(-w / 2, t); s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, { depth: len, bevelEnabled: false }); g.translate(0, 0, -len / 2); g.rotateY(Math.PI / 2);
+  return shade(new THREE.Mesh(g, mat));
+}
+function cagedLadder(x, z, y0, y1, out, parent) { // fixed ladder with safety cage; `out` = unit vector away from the vessel
+  const side = new THREE.Vector3(-out.z, 0, out.x);
+  for (const o of [-.25, .25]) rodBetween(new THREE.Vector3(x, y0, z).addScaledVector(side, o), new THREE.Vector3(x, y1, z).addScaledVector(side, o), .035, M.rail, parent);
+  for (let y = y0 + .3; y < y1; y += .3) rodBetween(new THREE.Vector3(x, y, z).addScaledVector(side, -.25), new THREE.Vector3(x, y, z).addScaledVector(side, .25), .018, M.rail, parent);
+  const cx = x + out.x * .45, cz = z + out.z * .45;
+  for (let y = y0 + 2.4; y < y1; y += .9) {
+    const hoop = shade(new THREE.Mesh(new THREE.TorusGeometry(.4, .025, 6, 20, Math.PI * 1.4), M.rail));
+    hoop.rotation.x = Math.PI / 2; hoop.rotation.z = Math.atan2(out.z, out.x) - Math.PI * .7; hoop.position.set(cx, y, cz); parent.add(hoop);
+  }
+  for (let k = 0; k < 5; k++) { const a = Math.atan2(out.z, out.x) - Math.PI * .6 + k * Math.PI * .3; rodBetween(new THREE.Vector3(cx + Math.cos(a) * .4, y0 + 2.4, cz + Math.sin(a) * .4), new THREE.Vector3(cx + Math.cos(a) * .4, y1, cz + Math.sin(a) * .4), .02, M.rail, parent); }
+}
 function pad(w, d, x, z) { const p = box(w, .3, d, M.pad); p.position.set(x, .15, z); scene.add(p); }
 
 // ---------- equipment ----------
@@ -229,6 +281,7 @@ function coldBox(x0, x1, h, cores) {
     for (const z of [-d / 2 - .03, d / 2 + .03]) { const r = box(.1, h, .06, M.steel); r.position.set(x, .3 + h / 2, z); g.add(r); }
   }
   const cap = box(w + .2, .15, d + .2, M.steel); cap.position.set(xc, .3 + h + .07, 0); g.add(cap);
+  for (const x of [x0 - .1, x1 + .1]) for (const z of [-d / 2 - .1, d / 2 + .1]) { const c = box(.22, h + .3, .22, M.beam); c.position.set(x, .3 + (h + .3) / 2, z); g.add(c); }
   for (let k = 0; k < cores; k++) {               // one nozzle pair per plate-fin core on the roof
     const x = x0 + (k + .5) * w / cores;
     for (const z of [-.6, .6]) { const nz = cyl(.18, .6, M.steel, 12); nz.position.set(x, .3 + h + .4, z); g.add(nz); }
@@ -250,22 +303,36 @@ function coldBox(x0, x1, h, cores) {
 // HP separator
 {
   const g = new THREE.Group();
-  const v = vessel(1.4, 8, M.insul); v.position.y = 1.8; g.add(v);
+  const v = vessel(1.4, 8, M.cladSep); v.position.y = 1.8; g.add(v);
+  flange(new THREE.Vector3(-1.45, 5, 0), new THREE.Vector3(1, 0, 0), .3, g);
+  flange(new THREE.Vector3(0, 10.55, 0), new THREE.Vector3(0, 1, 0), .28, g);
+  cagedLadder(.9, 1.15, .3, 10.4, new THREE.Vector3(.6, 0, .8), g);
   for (const a of [0, 1, 2, 3]) { const l = cyl(.12, 1.8, M.steel, 8); l.position.set(Math.cos(a * Math.PI / 2 + .78) * 1.1, .9, Math.sin(a * Math.PI / 2 + .78) * 1.1); g.add(l); }
   pad(4.5, 4.5, 0, 0);
   addUnit('SEP', g, { title: 'High-pressure separator', body: 'Flash separator with level control. Vapor goes to the turboexpander, liquid to tray 2 of the column.' }, new THREE.Vector3(0, 11.8, 0));
 }
-// Turboexpander + compressor on a common shaft
+// Turboexpander + compressor on a common shaft, on a structural skid
 {
   const g = new THREE.Group();
-  const base = box(7, .6, 3, M.dark); base.position.set(8, .6, -7); g.add(base);
-  for (const [x, key] of [[6, 'exp'], [10, 'cmp']]) {
-    const vol = cyl(1.1, .9, M.machine); vol.rotation.z = Math.PI / 2; vol.position.set(x, 2.2, -7); g.add(vol);
-    const noz = cyl(.35, 1, M.machine); noz.position.set(x, 3.2, -7); g.add(noz);
-    const out = cyl(.35, 1, M.machine); out.rotation.x = Math.PI / 2; out.position.set(x, 2.2, key === 'exp' ? -5.8 : -8.2); g.add(out);
+  for (const z of [-8.2, -5.8]) { const b = iBeam(8, .5, .35, M.beam); b.position.set(8, .3, z); g.add(b); }
+  for (const x of [4.6, 8, 11.4]) { const b = iBeam(2.4, .45, .3, M.beam); b.rotation.y = Math.PI / 2; b.position.set(x, .3, -7); g.add(b); }
+  const deck = box(7.6, .06, 2.6, M.beam); deck.position.set(8, .82, -7); g.add(deck);
+  for (const [x, cold] of [[6, true], [10, false]]) {
+    const mat = cold ? M.casing : M.paintBlue;
+    const body = cyl(.75, 1.1, mat, 32); body.rotation.z = Math.PI / 2; body.position.set(x, 2.2, -7); g.add(body);
+    const scroll = shade(new THREE.Mesh(new THREE.TorusGeometry(.95, .32, 16, 40, Math.PI * 1.75), mat)); scroll.rotation.y = Math.PI / 2; scroll.position.set(x, 2.2, -7); g.add(scroll);
+    const ped = box(.9, 1.2, 1.4, M.beam); ped.position.set(x, 1.4, -7); g.add(ped);
+    const inl = cyl(.3, .9, mat, 20); inl.position.set(x, 3.25, -7); g.add(inl);
+    flange(new THREE.Vector3(x, 3.7, -7), new THREE.Vector3(0, 1, 0), .3, g);
+    const outv = new THREE.Vector3(0, 0, cold ? 1 : -1);
+    const out = cyl(.3, .9, mat, 20); out.rotation.x = Math.PI / 2; out.position.set(x, 2.2, -7 + outv.z * .95); g.add(out);
+    flange(new THREE.Vector3(x, 2.2, -7 + outv.z * 1.4), outv, .3, g);
   }
-  const shaft = cyl(.18, 4, M.steel, 16); shaft.rotation.z = Math.PI / 2; shaft.position.set(8, 2.2, -7); g.add(shaft);
-  const brg = box(1, 1, 1, M.dark); brg.position.set(8, 1.8, -7); g.add(brg);
+  const shaft = cyl(.12, 3.2, M.steel, 16); shaft.rotation.z = Math.PI / 2; shaft.position.set(8, 2.2, -7); g.add(shaft);
+  const guard = box(1.6, .7, .7, M.yellow); guard.position.set(8, 2.2, -7); g.add(guard);
+  for (const x of [7, 9]) { const b = box(.6, 1.1, .9, M.dark); b.position.set(x, 1.65, -7); g.add(b); }
+  const lube = box(1.6, 1.2, 1.2, M.dark); lube.position.set(4.2, 1.4, -8.4); g.add(lube);
+  for (const z of [-8.1, -8.6]) rodBetween(new THREE.Vector3(5, 1.7, z), new THREE.Vector3(7, 1.7, z), .05, M.steel, g);
   pad(9, 5, 8, -7);
   addUnit('TX', g, { title: 'Turboexpander + compressor', body: 'Isentropic expansion with a full component balance. The work drives the residue-gas compressor on the same shaft.' }, new THREE.Vector3(8, 4.6, -7));
 }
@@ -275,7 +342,9 @@ const trayY = i => 25 - (i - 1) * 3; // tray 1 (top) ... 8 (bottom)
 {
   const g = new THREE.Group();
   const skirt = cyl(COL.r, COL.y0, M.steel); skirt.position.set(COL.x, COL.y0 / 2, 0); g.add(skirt);
-  const v = vessel(COL.r, COL.h, M.insul); v.position.set(COL.x, COL.y0, 0); g.add(v);
+  const v = vessel(COL.r, COL.h, M.cladCol); v.position.set(COL.x, COL.y0, 0); g.add(v);
+  for (const y of [25, 22]) flange(new THREE.Vector3(COL.x - COL.r - .05, y, 0), new THREE.Vector3(-1, 0, 0), .26, g);
+  flange(new THREE.Vector3(COL.x, COL.y0 + COL.h + COL.r * .5 + .05, 0), new THREE.Vector3(0, 1, 0), .3, g);
   for (let i = 1; i <= 8; i++) {
     const band = shade(new THREE.Mesh(new THREE.TorusGeometry(COL.r + .02, .06, 8, 48), M.steel));
     band.rotation.x = Math.PI / 2; band.position.set(COL.x, trayY(i), 0); g.add(band);
@@ -288,8 +357,7 @@ const trayY = i => 25 - (i - 1) * 3; // tray 1 (top) ... 8 (bottom)
     r.rotation.x = -Math.PI / 2; r.position.set(COL.x, y + 1, 0); g.add(r);
     for (let a = 0; a < 12; a++) { const post = cyl(.04, 1, M.rail, 6); post.position.set(COL.x + Math.cos(a * Math.PI / 6) * (COL.r + .95), y + .5, Math.sin(a * Math.PI / 6) * (COL.r + .95)); g.add(post); }
   }
-  for (const dz of [-.3, .3]) { const s = cyl(.05, 26, M.rail, 6); s.position.set(COL.x - COL.r - .5, 14.5, dz); g.add(s); }
-  for (let y = 2; y < 27; y += .8) { const s = cyl(.03, .6, M.rail, 6); s.rotation.x = Math.PI / 2; s.position.set(COL.x - COL.r - .5, y, 0); g.add(s); }
+  cagedLadder(COL.x - .4, COL.r + .5, .3, 27.2, new THREE.Vector3(0, 0, 1), g);
   pad(6, 6, COL.x, 0);
   addUnit('COL', g, { title: 'Demethanizer · 8 trays', body: 'Rigorous tray-by-tray balances with SRK thermodynamics. C1 in the bottoms is a soft specification, and the column pressure is a decision variable.' }, new THREE.Vector3(COL.x, 29.5, 0));
 }
@@ -298,6 +366,7 @@ function reboiler(key, y, title, body) {
   const g = new THREE.Group();
   const s = hShell(.55, 3, M.steel, 'z'); s.position.set(24.5, y, 0); g.add(s);
   const sup = box(.3, .3, 2.4, M.dark); sup.position.set(24.5, y - .7, 0); g.add(sup);
+  for (const z of [-1.6, 1.6]) flange(new THREE.Vector3(24.5, y, z), new THREE.Vector3(0, 0, Math.sign(z)), .22, g);
   addUnit(key, g, { title, body }, new THREE.Vector3(26.2, y + .9, 0));
 }
 reboiler('RB3', trayY(3), 'RB3 · side reboiler', 'Heated by the side stream; its duty Q3 is a manipulated variable in the dynamic optimization.');
@@ -477,7 +546,7 @@ const PATHS = [
   ['feed', .22, [V(-27, 3, 0), V(-27, 3, -4), V(-17, 3, -4), V(-17, 3, 0)], 'XG'],                      // HE2 bypass
   ['feed', .26, [V(0, 10.5, 0), V(0, 12, 0), V(0, 12, -7), V(6, 12, -7), V(6, 3.7, -7)]],               // vapor to expander
   ['feed', .26, [V(6, 2.2, -5.3), V(6, 2.2, -4.5), V(16, 2.2, -4.5), V(16, 25, -4.5), V(16, 25, 0), V(18.4, 25, 0)]], // to tray 1
-  ['liq',  .2,  [V(0, 1.6, 0), V(0, .6, 0), V(0, .6, 4), V(17, .6, 4), V(17, 22, 4), V(17, 22, 0), V(18.4, 22, 0)], 'LC'],
+  ['liq',  .2,  [V(0, 1.6, 0), V(0, 1, 0), V(0, 1, 4), V(17, 1, 4), V(17, 22, 4), V(17, 22, 0), V(18.4, 22, 0)], 'LC'],
   ['side', .22, [V(-30, 3, 0), V(-30, 3, 8), V(27, 3, 8), V(27, 13, 8), V(24.5, 13, 8), V(24.5, 13, 1.6)]],
   ['side', .22, [V(24.5, 13, -1.6), V(24.5, 13, -3), V(24.5, 19, -3), V(24.5, 19, -1.6)]],
   ['side', .22, [V(24.5, 19, 1.6), V(24.5, 19, 6), V(22, 19, 6), V(22, 8, 6), V(-4, 8, 6), V(-4, 8, 0), V(-4, 5.3, 0)]],
@@ -494,41 +563,78 @@ for (const i of [3, 5, 8]) for (const dy of [-.35, .35]) {
   const c = cyl(.12, a.distanceTo(b), M.steel, 10); c.position.copy(a).lerp(b, .5); c.rotation.z = Math.PI / 2; scene.add(c);
 }
 
-const streamGroups = {}; const flows = [];
+const streamGroups = {}; const flows = []; const pipeMeshes = [];
 const up = new THREE.Vector3(0, 1, 0);
-for (const [kind, r, pts, tag] of PATHS) {
-  const grp = streamGroups[kind] ??= new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({ color: STREAMS[kind].color, roughness: .45, metalness: .25 });
-  const segs = []; let total = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i], b = pts[i + 1], len = a.distanceTo(b);
-    const m = shade(new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 14), mat));
-    m.position.copy(a).lerp(b, .5);
-    m.quaternion.setFromUnitVectors(up, b.clone().sub(a).normalize());
-    m.userData.stream = kind; grp.add(m);
-    segs.push({ a, b, len, s0: total }); total += len;
+// Cryogenic lines (below ambient) are insulated and aluminium-jacketed; warm lines are painted steel.
+const COLD = new Set([1, 2, 4, 5, 6, 10, 11]);
+const warmPaint = new THREE.MeshStandardMaterial({ color: 0x8e979f, roughness: .55, metalness: .35 });
+function roundedPath(pts, rad) {        // polyline with long-radius elbows
+  const path = new THREE.CurvePath(); let prev = pts[0].clone();
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = pts[i - 1], b = pts[i], c = pts[i + 1];
+    const d1 = b.clone().sub(a), d2 = c.clone().sub(b);
+    const R = Math.min(rad, d1.length() / 2, d2.length() / 2);
+    const p1 = b.clone().addScaledVector(d1.normalize(), -R), p2 = b.clone().addScaledVector(d2.normalize(), R);
+    if (prev.distanceTo(p1) > 1e-4) path.add(new THREE.LineCurve3(prev.clone(), p1));
+    path.add(new THREE.QuadraticBezierCurve3(p1, b.clone(), p2)); prev = p2;
   }
-  for (const p of pts.slice(1, -1)) { const j = shade(new THREE.Mesh(new THREE.SphereGeometry(r * 1.02, 14, 10), mat)); j.position.copy(p); grp.add(j); }
+  path.add(new THREE.LineCurve3(prev, pts.at(-1).clone()));
+  return path;
+}
+function controlValve(pos, axis, parent) { // globe body, flanges, bonnet, yoke, diaphragm actuator, positioner
+  const g = new THREE.Group(); g.position.copy(pos); if (axis === 'z') g.rotation.y = Math.PI / 2;
+  const body = shade(new THREE.Mesh(new THREE.SphereGeometry(.36, 20, 14), M.dark)); body.scale.set(1.25, 1, 1); g.add(body);
+  for (const x of [-.48, .48]) flange(new THREE.Vector3(x, 0, 0), new THREE.Vector3(1, 0, 0), .25, g);
+  const bon = cyl(.17, .45, M.dark, 16); bon.position.y = .45; g.add(bon);
+  for (const z of [-.13, .13]) rodBetween(new THREE.Vector3(0, .65, z), new THREE.Vector3(0, 1.25, z), .035, M.steel, g);
+  const stem = cyl(.03, .7, M.steel, 8); stem.position.y = .95; g.add(stem);
+  for (const [y, rot] of [[1.38, 0], [1.56, Math.PI]]) { const c = shade(new THREE.Mesh(new THREE.ConeGeometry(.55, .2, 28), M.paintBlue)); c.position.y = y; c.rotation.x = rot; g.add(c); }
+  const rim = shade(new THREE.Mesh(new THREE.TorusGeometry(.55, .03, 6, 28), M.steel)); rim.rotation.x = Math.PI / 2; rim.position.y = 1.47; g.add(rim);
+  const spring = cyl(.16, .3, M.paintBlue, 16); spring.position.y = 1.78; g.add(spring);
+  const posi = box(.22, .28, .16, M.yellow); posi.position.set(.28, 1.0, 0); g.add(posi);
+  parent.add(g); return g;
+}
+PATHS.forEach(([kind, r, pts, tag], idx) => {
+  const grp = streamGroups[kind] ??= new THREE.Group();
+  const procMat = new THREE.MeshStandardMaterial({ color: STREAMS[kind].color, roughness: .45, metalness: .25 });
+  const segs = []; let total = 0;
+  for (let i = 0; i < pts.length - 1; i++) { const a = pts[i], b = pts[i + 1], len = a.distanceTo(b); segs.push({ a, b, len, s0: total }); total += len; }
+  const cold = COLD.has(idx);
+  const rr = cold ? r * 1.25 : r;        // insulation thickness on cold lines
+  const path = roundedPath(pts, Math.max(3 * r, .6));
+  let realMat = warmPaint;
+  if (cold) { const t = TEX.clad(1, 1); t.repeat.set(total / 1.2, 1); t.wrapS = t.wrapT = THREE.RepeatWrapping; realMat = new THREE.MeshStandardMaterial({ map: t, roughness: .38, metalness: .7 }); }
+  const mesh = shade(new THREE.Mesh(new THREE.TubeGeometry(path, Math.ceil(total / .12), rr, 16, false), realMat));
+  mesh.userData.stream = kind; grp.add(mesh); pipeMeshes.push({ mesh, procMat, realMat });
+  flange(pts[0], pts[1].clone().sub(pts[0]), rr, grp);
+  flange(pts.at(-1), pts.at(-1).clone().sub(pts.at(-2)), rr, grp);
+  // identification bands in the stream colour, as painted on plant piping
+  const bandMat = new THREE.MeshStandardMaterial({ color: STREAMS[kind].color, roughness: .5, metalness: .1 });
+  const L = path.getLength();
+  for (let sPos = 1.5; sPos < L - 1; sPos += 4) {
+    const t = sPos / L, b = shade(new THREE.Mesh(new THREE.CylinderGeometry(rr * 1.04, rr * 1.04, .4, 16), bandMat));
+    b.position.copy(path.getPointAt(t)); b.quaternion.setFromUnitVectors(up, path.getTangentAt(t)); grp.add(b);
+  }
   // flow particles
   const n = Math.max(2, Math.round(total / 2.2));
-  const inst = new THREE.InstancedMesh(new THREE.SphereGeometry(r * 1.1, 10, 8),
+  const inst = new THREE.InstancedMesh(new THREE.SphereGeometry(rr * 1.1, 10, 8),
     new THREE.MeshBasicMaterial({ color: new THREE.Color(STREAMS[kind].color).lerp(new THREE.Color(0xffffff), .4) }), n);
   inst.frustumCulled = false;
   grp.add(inst); flows.push({ inst, segs, total, n, speed: kind === 'liq' || kind === 'prod' ? 2.2 : 4 });
-  if (tag) { // valve
-    const mid = tag === 'XG' ? V(-22, 3, -4) : V(8, .6, 4);
+  if (tag) {
+    const mid = tag === 'XG' ? V(-22, 3, -4) : V(8, 1, 4);
     const vg = new THREE.Group();
-    const body = box(.7, .7, .7, M.dark); vg.add(body);
-    const stem = cyl(.06, .8, M.steel, 8); stem.position.y = .7; vg.add(stem);
-    const wheel = shade(new THREE.Mesh(new THREE.TorusGeometry(.35, .05, 8, 24), M.rail)); wheel.rotation.x = Math.PI / 2; wheel.position.y = 1.1; vg.add(wheel);
+    controlValve(new THREE.Vector3(0, 0, 0), 'x', vg);
     vg.position.copy(mid);
     const info = tag === 'XG'
-      ? { title: 'XG · HE2 bypass', body: 'Fraction of the gas that bypasses HE2. A decision variable of the optimization.' }
-      : { title: 'LC · level valve', body: 'Separator level control; the liquid enters the column at tray 2.' };
-    addUnit(tag, vg, info, mid.clone().add(V(0, 2, 0)));
+      ? { title: 'XG · HE2 bypass', body: 'Control valve on the gas that bypasses HE2. Its opening is a decision variable of the optimization.' }
+      : { title: 'LC · level valve', body: 'Level control valve of the separator; the liquid enters the column at tray 2.' };
+    addUnit(tag, vg, info, mid.clone().add(V(0, 2.6, 0)));
   }
-}
+});
 for (const k in streamGroups) scene.add(streamGroups[k]);
+{ const bolts = new THREE.InstancedMesh(new THREE.CylinderGeometry(.035, .035, .3, 6), M.bolt, BOLTS.length);
+  BOLTS.forEach((m, i) => bolts.setMatrixAt(i, m)); bolts.castShadow = true; scene.add(bolts); }
 
 // endpoint labels
 for (const [t, p] of [['Feed gas', V(-36, 4.6, 0)], ['Residue gas to sales', V(34, 3.8, -11)], ['C2+ liquids', V(34, 4.1, -3)], ['Qreb', V(34, trayY(8) + 1.4, 3)]]) {
@@ -554,9 +660,10 @@ for (const k in STREAMS) {
   li.appendChild(b); legend.appendChild(li);
 }
 const toggle = (id, fn) => { const b = document.getElementById(id); b.onclick = () => { const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', on); fn(on); }; };
-let flowOn = true;
+let flowOn = false; flows.forEach(f => f.inst.visible = false);
 toggle('bFlow', on => { flowOn = on; flows.forEach(f => f.inst.visible = on); });
 toggle('bLabels', on => labels.forEach(l => l.visible = on));
+toggle('bReal', on => pipeMeshes.forEach(p => { const m = on ? p.realMat : p.procMat; p.mesh.material = m; p.mesh.userData._orig = m; }));
 toggle('bRotate', on => controls.autoRotate = on);
 if (innerWidth <= 640) { document.getElementById('panel').classList.add('min'); document.getElementById('bMin').textContent = 'Show panel'; }
 document.getElementById('bReset').onclick = () => { camera.position.copy(homePos()); controls.target.copy(HOME.target); };
