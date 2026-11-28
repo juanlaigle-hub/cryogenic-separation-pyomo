@@ -70,7 +70,7 @@ h1{font-size:18px;line-height:1.2;margin:0 0 6px;text-wrap:balance}
       <button class="btn" id="bReset">Reset view</button>
     </div>
     <div id="info"><h2>Complete plant, one model</h2><p>Heat-exchanger trains, separator, turboexpander and compressor, demethanizer and side reboilers are all coupled in the same Pyomo model.</p></div>
-    <p class="foot">Representative layout; not the real plant geometry. Landscape: <a href="https://polyhaven.com/a/dry_hay_field">Poly Haven</a> (CC0). · <a href="https://github.com/juanlaigle-hub/cryogenic-separation-pyomo">Repository</a></p>
+    <p class="foot">Representative layout; not the real plant geometry. Sky: <a href="https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky">Poly Haven</a> (CC0). · <a href="https://github.com/juanlaigle-hub/cryogenic-separation-pyomo">Repository</a></p>
   </div>
   <button class="btn collapse" id="bMin">Hide panel</button>
 </aside>
@@ -82,7 +82,6 @@ import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { CSS2DRenderer, CSS2DObject } from './vendor/CSS2DRenderer.js';
 import { RoomEnvironment } from './vendor/RoomEnvironment.js';
-import { GroundProjectedSkybox } from './vendor/GroundProjectedSkybox.js';
 
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const host = document.getElementById('scene');
@@ -103,11 +102,10 @@ Object.assign(labelRenderer.domElement.style, { position: 'fixed', inset: '0', p
 host.appendChild(labelRenderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xd5dfe8, 90, 190);
 scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(renderer), 0.04).texture;
 
-const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 2000);
-const HOME = { pos: new THREE.Vector3(-42, 40, 62), target: new THREE.Vector3(-6, 8, -12) };
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.5, 6000);
+const HOME = { pos: new THREE.Vector3(-44, 26, 66), target: new THREE.Vector3(-6, 8, -12) };
 const homePos = () => { const a = innerWidth / innerHeight, k = a < 1 ? 0.95 / a : a < 1.4 ? 1.25 : 1; return HOME.target.clone().add(HOME.pos.clone().sub(HOME.target).multiplyScalar(k)); };
 camera.position.copy(homePos());
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -199,19 +197,54 @@ const M = {
   bolt: new THREE.MeshStandardMaterial({ color: 0x5c6166, roughness: .4, metalness: .8 }),
 };
 
-// Plant plot: gravel area that fades into the landscape photo at its edge
+// Landscape, at true scale:
+// - the CC0 sky-only panorama "Kloofendal 48d Partly Cloudy (Pure Sky)" (Poly Haven) is the background and the lighting;
+//   it has no ground or nearby objects, so nothing in it can look out of scale from any camera height;
+// - the ground around the plant is modelled in metres: dry-grass field to the horizon with atmospheric haze,
+//   and the gravel plant plot that fades into the field.
+const HAZE = 0x9ca1b0;            // sampled from the panorama just above the horizon
+scene.fog = new THREE.Fog(HAZE, 300, 3200);
+const fieldTex = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 1024; const x = c.getContext('2d');
+  x.fillStyle = '#8d8465'; x.fillRect(0, 0, 1024, 1024);
+  for (let i = 0; i < 0; i++) {           // low-frequency patches: greener and drier zones
+    const gx = Math.random() * 1024, gy = Math.random() * 1024, r = 60 + Math.random() * 180;
+    const g = x.createRadialGradient(gx, gy, 0, gx, gy, r);
+    const c0 = Math.random() < .35 ? 'rgba(98,108,62,.35)' : 'rgba(176,156,104,.30)';
+    g.addColorStop(0, c0); g.addColorStop(1, 'rgba(0,0,0,0)'); x.fillStyle = g; x.fillRect(gx - r, gy - r, 2 * r, 2 * r);
+  }
+  for (let i = 0; i < 70000; i++) {        // stubble / dry grass blades
+    const v = 110 + Math.random() * 90, a = Math.random() * Math.PI, l = 2 + Math.random() * 6;
+    const px = Math.random() * 1024, py = Math.random() * 1024;
+    x.strokeStyle = `rgba(${v + 15},${v + 6},${v - 35},.3)`; x.lineWidth = 1;
+    x.beginPath(); x.moveTo(px, py); x.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l); x.stroke();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy(); t.repeat.set(1250, 1250);   // one tile = 8 m
+  return t;
+})();
+// large-scale variation (greener / drier zones, ~100 m) applied through the AO map with its own repeat, so the 16 m tile does not show
+const fieldMacro = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 512; const x = c.getContext('2d');
+  x.fillStyle = '#d8d8d8'; x.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 140; i++) {
+    const gx = Math.random() * 512, gy = Math.random() * 512, r = 20 + Math.random() * 70, v = Math.random() < .5 ? 150 : 255;
+    const g = x.createRadialGradient(gx, gy, 0, gx, gy, r); g.addColorStop(0, `rgba(${v},${v},${v},.45)`); g.addColorStop(1, 'rgba(0,0,0,0)');
+    x.fillStyle = g; x.fillRect(gx - r, gy - r, 2 * r, 2 * r);
+  }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(12, 12); return t;
+})();
+const field = new THREE.Mesh(new THREE.CircleGeometry(5000, 128), new THREE.MeshStandardMaterial({ map: fieldTex, aoMap: fieldMacro, aoMapIntensity: 1, roughness: 1, envMapIntensity: .3 }));
+field.rotation.x = -Math.PI / 2; field.receiveShadow = true; scene.add(field);
 const plotFade = (() => { const c = document.createElement('canvas'); c.width = c.height = 512; const x = c.getContext('2d');
-  const g = x.createRadialGradient(256, 256, 170, 256, 256, 256); g.addColorStop(0, '#fff'); g.addColorStop(1, '#000');
+  const g = x.createRadialGradient(256, 256, 190, 256, 256, 256); g.addColorStop(0, '#fff'); g.addColorStop(1, '#000');
   x.fillStyle = g; x.fillRect(0, 0, 512, 512); return new THREE.CanvasTexture(c); })();
-M.ground.alphaMap = plotFade; M.ground.transparent = true; M.ground.depthWrite = false; M.ground.map.repeat.set(16, 16);
-const ground = new THREE.Mesh(new THREE.CircleGeometry(95, 96), M.ground);
-ground.rotation.x = -Math.PI / 2; ground.position.set(0, .01, -10); ground.receiveShadow = true; scene.add(ground);
-// Real landscape: CC0 panorama "Dry Hay Field" (Poly Haven), projected onto the ground around the plant
-new THREE.TextureLoader().load('./landscape/dry_hay_field_4k.jpg', tex => {
+M.ground.alphaMap = plotFade; M.ground.transparent = true; M.ground.depthWrite = false; M.ground.map.repeat.set(20, 20);
+const ground = new THREE.Mesh(new THREE.CircleGeometry(85, 96), M.ground);
+ground.rotation.x = -Math.PI / 2; ground.position.set(4, .02, -12); ground.receiveShadow = true; scene.add(ground);
+new THREE.TextureLoader().load('./landscape/kloofendal_48d_partly_cloudy_puresky_4k.jpg', tex => {
   tex.mapping = THREE.EquirectangularReflectionMapping; tex.colorSpace = THREE.SRGBColorSpace;
-  const sky = new GroundProjectedSkybox(tex, { height: 40, radius: 600 });
-  sky.scale.setScalar(650); sky.position.set(0, 0, -10); sky.rotation.y = 1.2; scene.add(sky);
-  scene.background = null; scene.fog = null;
+  scene.background = tex;
   scene.environment = new THREE.PMREMGenerator(renderer).fromEquirectangular(tex).texture;
 });
 
@@ -739,7 +772,6 @@ function loop() {
   requestAnimationFrame(loop);
   if (flowOn) placeFlows(reduced ? 0 : clock.getElapsedTime());
   controls.update();
-  if (scene.fog) { const d = camera.position.distanceTo(controls.target); scene.fog.near = d * 1.1; scene.fog.far = d * 2.8; }
   renderer.render(scene, camera); labelRenderer.render(scene, camera);
 }
 placeFlows(0); loop();
