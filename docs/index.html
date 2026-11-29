@@ -70,7 +70,7 @@ h1{font-size:18px;line-height:1.2;margin:0 0 6px;text-wrap:balance}
       <button class="btn" id="bReset">Reset view</button>
     </div>
     <div id="info"><h2>Complete plant, one model</h2><p>Heat-exchanger trains, separator, turboexpander and compressor, demethanizer and side reboilers are all coupled in the same Pyomo model.</p></div>
-    <p class="foot">Representative layout; not the real plant geometry. Sky: <a href="https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky">Poly Haven</a> (CC0). · <a href="https://github.com/juanlaigle-hub/cryogenic-separation-pyomo">Repository</a></p>
+    <p class="foot">Representative layout; not the real plant geometry. · <a href="https://github.com/juanlaigle-hub/cryogenic-separation-pyomo">Repository</a></p>
   </div>
   <button class="btn collapse" id="bMin">Hide panel</button>
 </aside>
@@ -82,6 +82,7 @@ import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { CSS2DRenderer, CSS2DObject } from './vendor/CSS2DRenderer.js';
 import { RoomEnvironment } from './vendor/RoomEnvironment.js';
+import { Sky } from './vendor/Sky.js';
 
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const host = document.getElementById('scene');
@@ -197,13 +198,9 @@ const M = {
   bolt: new THREE.MeshStandardMaterial({ color: 0x5c6166, roughness: .4, metalness: .8 }),
 };
 
-// Landscape, at true scale:
-// - the CC0 sky-only panorama "Kloofendal 48d Partly Cloudy (Pure Sky)" (Poly Haven) is the background and the lighting;
-//   it has no ground or nearby objects, so nothing in it can look out of scale from any camera height;
-// - the ground around the plant is modelled in metres: dry-grass field to the horizon with atmospheric haze,
-//   and the gravel plant plot that fades into the field.
-const HAZE = 0x9ca1b0;            // sampled from the panorama just above the horizon
-scene.fog = new THREE.Fog(HAZE, 300, 3200);
+// Ground, modelled in metres: dry-grass field to the horizon with exponential atmospheric haze,
+// and the gravel plant plot that fades into the field. Sky and surroundings are built further below.
+scene.fog = new THREE.FogExp2(0xaebdca, .00022);
 const fieldTex = (() => {
   const c = document.createElement('canvas'); c.width = c.height = 1024; const x = c.getContext('2d');
   x.fillStyle = '#8d8465'; x.fillRect(0, 0, 1024, 1024);
@@ -242,11 +239,6 @@ const plotFade = (() => { const c = document.createElement('canvas'); c.width = 
 M.ground.alphaMap = plotFade; M.ground.transparent = true; M.ground.depthWrite = false; M.ground.map.repeat.set(20, 20);
 const ground = new THREE.Mesh(new THREE.CircleGeometry(85, 96), M.ground);
 ground.rotation.x = -Math.PI / 2; ground.position.set(4, .02, -12); ground.receiveShadow = true; scene.add(ground);
-new THREE.TextureLoader().load('./landscape/kloofendal_48d_partly_cloudy_puresky_4k.jpg', tex => {
-  tex.mapping = THREE.EquirectangularReflectionMapping; tex.colorSpace = THREE.SRGBColorSpace;
-  scene.background = tex;
-  scene.environment = new THREE.PMREMGenerator(renderer).fromEquirectangular(tex).texture;
-});
 
 // ---------- helpers ----------
 const pickables = [];
@@ -574,6 +566,117 @@ reboiler('RB8', trayY(8), 'RB8 · bottom reboiler', 'External heat duty Qreb, a 
   tank(18, -47, 3.6, 8, false, Math.PI * .4);
   tank(34, -47.5, 3.8, 8.5, false, Math.PI * .4);
   addUnit('STO', g, { title: 'Product storage', body: 'Pressurized spheres for LPG products and atmospheric tanks (external floating roof and cone roof) for natural gasoline. Ethane usually leaves by pipeline. Shown for context: storage is not part of the optimization model.' }, new THREE.Vector3(-11.5, 19.5, -38.5));
+}
+
+// ---------- surroundings, modelled at true scale (metres) ----------
+// Physically based sky, distant low hills, eucalyptus windbreaks, perimeter fence, access road and power line.
+{
+  // sky: Preetham atmospheric scattering, sun in the same direction as the scene's directional light
+  const sky = new Sky(); sky.scale.setScalar(4500); sky.renderOrder = -1; sky.material.depthTest = false;
+  const u = sky.material.uniforms;
+  u.turbidity.value = 2.5; u.rayleigh.value = 2.2; u.mieCoefficient.value = .003; u.mieDirectionalG.value = .8;
+  u.sunPosition.value.copy(sun.position).normalize();
+  scene.add(sky);   // background only; reflections keep the neutral studio environment set up above
+
+  const rnd = (() => { let s = 11; return () => (s = (s * 16807) % 2147483647) / 2147483647; })();
+
+  // distant low hills, 1.8 to 4.5 km away, up to ~90 m high
+  {
+    const g = new THREE.RingGeometry(1800, 4500, 360, 14); const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), y = p.getY(i), r = Math.hypot(x, y), th = Math.atan2(y, x);
+      const env = Math.sin(Math.PI * (r - 1800) / 2700);
+      const h = 25 + 35 * (.5 + .5 * Math.sin(3 * th + 1)) + 30 * (.5 + .5 * Math.sin(7 * th + 2.3)) * (.5 + .5 * Math.sin(2 * th));
+      p.setZ(i, Math.max(0, env) * h);
+    }
+    g.computeVertexNormals();
+    const hills = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x7d7a5e, roughness: 1, envMapIntensity: .3 }));
+    hills.rotation.x = -Math.PI / 2; scene.add(hills);
+  }
+
+  // eucalyptus windbreaks (rows of trees 15-22 m tall), instanced
+  {
+    const spots = [];
+    const row = (x0, z0, x1, z1, step) => { const n = Math.floor(Math.hypot(x1 - x0, z1 - z0) / step); for (let i = 0; i <= n; i++) spots.push([x0 + (x1 - x0) * i / n + (rnd() - .5) * 2, z0 + (z1 - z0) * i / n + (rnd() - .5) * 2]); };
+    row(-420, -190, 320, -190, 6);       // behind the plant
+    row(-260, -600, -260, 160, 6);       // west side
+    row(-900, -780, 700, -800, 7);       // far row
+    row(420, -500, 420, 300, 7);         // east side
+    const trunkG = new THREE.CylinderGeometry(.25, .45, 1, 6); trunkG.translate(0, .5, 0);
+    const crownG = new THREE.IcosahedronGeometry(1, 1); crownG.translate(0, 1, 0);
+    const trunks = new THREE.InstancedMesh(trunkG, new THREE.MeshStandardMaterial({ color: 0x8a7d6c, roughness: .9 }), spots.length);
+    const crowns = new THREE.InstancedMesh(crownG, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .95, flatShading: true, envMapIntensity: .25 }), spots.length * 2);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), c = new THREE.Color();
+    spots.forEach(([x, z], i) => {
+      const H = 15 + rnd() * 7, tH = H * .45;
+      trunks.setMatrixAt(i, m.compose(new THREE.Vector3(x, 0, z), q, new THREE.Vector3(1, tH, 1)));
+      for (let k = 0; k < 2; k++) {
+        const w = 2.6 + rnd() * 1.8, hh = (H - tH) * (k ? .38 : .55);
+        q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() * 6.28);
+        crowns.setMatrixAt(2 * i + k, m.compose(new THREE.Vector3(x + (rnd() - .5) * 1.5, tH * (k ? 1.9 : .85), z + (rnd() - .5) * 1.5), q, new THREE.Vector3(w * (k ? .8 : 1), hh, w * (k ? .8 : 1))));
+        crowns.setColorAt(2 * i + k, c.setHSL(.22 + rnd() * .07, .28 + rnd() * .12, .15 + rnd() * .06));
+      }
+      q.identity();
+    });
+    trunks.castShadow = crowns.castShadow = true; scene.add(trunks, crowns);
+  }
+
+  // plant perimeter: 2.4 m chain-link fence with posts every 3 m and an 8 m gate on the access road
+  const F = { x0: -48, x1: 56, z0: -64, z1: 26, h: 2.4 };
+  {
+    const meshTex = (() => { const cv = document.createElement('canvas'); cv.width = cv.height = 64; const x = cv.getContext('2d');
+      x.strokeStyle = '#fff'; x.lineWidth = 3; x.beginPath(); x.moveTo(0, 0); x.lineTo(64, 64); x.moveTo(64, 0); x.lineTo(0, 64); x.stroke();
+      const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t; })();
+    const galv = new THREE.MeshStandardMaterial({ color: 0xa4abb1, roughness: .4, metalness: .8 });
+    const sides = [[F.x0, F.z0, F.x1, F.z0], [F.x1, F.z0, F.x1, F.z1], [F.x1, F.z1, 4, F.z1], [-4, F.z1, F.x0, F.z1], [F.x0, F.z1, F.x0, F.z0]];
+    const posts = [];
+    for (const [x0, z0, x1, z1] of sides) {
+      const L = Math.hypot(x1 - x0, z1 - z0), n = Math.ceil(L / 3);
+      for (let i = 0; i <= n; i++) posts.push([x0 + (x1 - x0) * i / n, z0 + (z1 - z0) * i / n]);
+      const t = meshTex.clone(); t.needsUpdate = true; t.repeat.set(L / .06, F.h / .06);
+      const panel = new THREE.Mesh(new THREE.PlaneGeometry(L, F.h - .1), new THREE.MeshStandardMaterial({ color: 0xb7bec4, alphaMap: t, alphaTest: .5, side: THREE.DoubleSide, metalness: .6, roughness: .5 }));
+      panel.position.set((x0 + x1) / 2, F.h / 2, (z0 + z1) / 2); panel.rotation.y = -Math.atan2(z1 - z0, x1 - x0); scene.add(panel);
+      for (const y of [F.h, .1]) { const r = cyl(.03, L, galv, 6); r.position.set((x0 + x1) / 2, y, (z0 + z1) / 2); r.rotation.z = Math.PI / 2; r.rotation.y = -Math.atan2(z1 - z0, x1 - x0); scene.add(r); }
+    }
+    const pm = new THREE.InstancedMesh(new THREE.CylinderGeometry(.04, .04, F.h + .5, 6), galv, posts.length);
+    posts.forEach(([x, z], i) => pm.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, (F.h + .5) / 2, z)));
+    pm.castShadow = true; scene.add(pm);
+    for (const x of [-4, 4]) { const gp = cyl(.12, 3, galv, 10); gp.position.set(x, 1.5, F.z1); scene.add(gp); }
+    const gate = box(3.9, .06, .06, galv); gate.position.set(-2, 1.1, F.z1 + .5); gate.rotation.y = .9; scene.add(gate);
+  }
+
+  // access road: 7 m asphalt with edge lines, gravel shoulders, from the gate to the horizon
+  {
+    const roadTex = (() => { const cv = document.createElement('canvas'); cv.width = 256; cv.height = 512; const x = cv.getContext('2d');
+      x.fillStyle = '#4a4c4e'; x.fillRect(0, 0, 256, 512);
+      for (let i = 0; i < 9000; i++) { const v = 55 + Math.random() * 45; x.fillStyle = `rgba(${v},${v},${v},.5)`; x.fillRect(Math.random() * 256, Math.random() * 512, 2, 2); }
+      x.fillStyle = '#d9d9d2'; x.fillRect(10, 0, 6, 512); x.fillRect(240, 0, 6, 512);
+      x.fillStyle = '#d8c25a'; x.fillRect(125, 0, 6, 256);
+      const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = renderer.capabilities.getMaxAnisotropy(); return t; })();
+    const len = 3000; roadTex.repeat.set(1, len / 12);
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(7, len), new THREE.MeshStandardMaterial({ map: roadTex, roughness: .9 }));
+    road.rotation.x = -Math.PI / 2; road.position.set(0, .03, F.z1 + len / 2); road.receiveShadow = true; scene.add(road);
+    const sh = new THREE.Mesh(new THREE.PlaneGeometry(11, len), new THREE.MeshStandardMaterial({ map: TEX.gravel(2, len / 6), roughness: 1 }));
+    sh.rotation.x = -Math.PI / 2; sh.position.set(0, .025, F.z1 + len / 2); sh.receiveShadow = true; scene.add(sh);
+  }
+
+  // 13.2 kV power line along the road: 12 m poles every 70 m with cross-arm, three sagging conductors
+  {
+    const wood = new THREE.MeshStandardMaterial({ color: 0x6f5f4d, roughness: .9 });
+    const wire = new THREE.MeshStandardMaterial({ color: 0x3c3f42, roughness: .5, metalness: .6 });
+    const zs = []; for (let z = F.z1 + 10; z < 2200; z += 70) zs.push(z);
+    const pole = new THREE.InstancedMesh(new THREE.CylinderGeometry(.13, .18, 12, 8), wood, zs.length);
+    const arm = new THREE.InstancedMesh(new THREE.BoxGeometry(2.4, .12, .12), wood, zs.length);
+    zs.forEach((z, i) => { pole.setMatrixAt(i, new THREE.Matrix4().makeTranslation(9, 6, z)); arm.setMatrixAt(i, new THREE.Matrix4().makeTranslation(9, 11.4, z)); });
+    pole.castShadow = true; scene.add(pole, arm);
+    for (const dx of [-1.1, 0, 1.1]) {
+      const pts = []; const y0 = dx === 0 ? 12 : 11.5;
+      for (let i = 0; i < zs.length - 1; i++) for (let k = 0; k < 8; k++) { const t = k / 8; pts.push(new THREE.Vector3(9 + dx, y0 - 1.2 * 4 * t * (1 - t), zs[i] + (zs[i + 1] - zs[i]) * t)); }
+      pts.push(new THREE.Vector3(9 + dx, y0, zs.at(-1)));
+      const g = new THREE.BufferGeometry().setFromPoints(pts);
+      scene.add(new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0x2e3134 })));
+    }
+  }
 }
 
 // ---------- streams ----------
