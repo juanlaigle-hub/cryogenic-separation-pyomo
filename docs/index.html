@@ -66,11 +66,12 @@ h1{font-size:18px;line-height:1.2;margin:0 0 6px;text-wrap:balance}
       <button class="btn" id="bFlow" aria-pressed="false">Flow</button>
       <button class="btn" id="bLabels" aria-pressed="true">Labels</button>
       <button class="btn" id="bReal" aria-pressed="true">Realistic piping</button>
+      <button class="btn" id="bQuality" aria-pressed="true">High quality</button>
       <button class="btn" id="bRotate" aria-pressed="false">Auto-rotate</button>
       <button class="btn" id="bReset">Reset view</button>
     </div>
     <div id="info"><h2>Complete plant, one model</h2><p>Heat-exchanger trains, separator, turboexpander and compressor, demethanizer and side reboilers are all coupled in the same Pyomo model.</p></div>
-    <p class="foot">Representative layout; not the real plant geometry. · <a href="https://github.com/juanlaigle-hub/cryogenic-separation-pyomo">Repository</a></p>
+    <p class="foot">Representative layout; not the real plant geometry. Textures and HDR: <a href="https://polyhaven.com">Poly Haven</a> (CC0). · <a href="https://github.com/juanlaigle-hub/cryogenic-separation-pyomo">Repository</a></p>
   </div>
   <button class="btn collapse" id="bMin">Hide panel</button>
 </aside>
@@ -83,6 +84,14 @@ import { OrbitControls } from './vendor/OrbitControls.js';
 import { CSS2DRenderer, CSS2DObject } from './vendor/CSS2DRenderer.js';
 import { RoomEnvironment } from './vendor/RoomEnvironment.js';
 import { Sky } from './vendor/Sky.js';
+import { EffectComposer } from './vendor/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from './vendor/jsm/postprocessing/RenderPass.js';
+import { GTAOPass } from './vendor/jsm/postprocessing/GTAOPass.js';
+import { UnrealBloomPass } from './vendor/jsm/postprocessing/UnrealBloomPass.js';
+import { SMAAPass } from './vendor/jsm/postprocessing/SMAAPass.js';
+import { OutputPass } from './vendor/jsm/postprocessing/OutputPass.js';
+import { RoundedBoxGeometry } from './vendor/jsm/geometries/RoundedBoxGeometry.js';
+import { RGBELoader } from './vendor/jsm/loaders/RGBELoader.js';
 
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const host = document.getElementById('scene');
@@ -120,7 +129,7 @@ scene.add(new THREE.HemisphereLight(0xdfeaf5, 0x4a4a40, 0.35));
 const sun = new THREE.DirectionalLight(0xfff4e5, 2.4);
 sun.position.set(-30, 60, 35);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.mapSize.set(4096, 4096); sun.shadow.bias = -.00025; sun.shadow.normalBias = .03;
 Object.assign(sun.shadow.camera, { left: -75, right: 75, top: 75, bottom: -75, near: 1, far: 200 });
 scene.add(sun);
 
@@ -181,8 +190,8 @@ const TEX = (() => {
 
 scene.background = TEX.sky();
 const M = {
-  ground: new THREE.MeshStandardMaterial({ map: TEX.ground(), roughness: 1, envMapIntensity: .25 }),
-  pad: new THREE.MeshStandardMaterial({ map: TEX.concrete(2, 2), roughness: .95 }),
+  ground: new THREE.MeshStandardMaterial({ map: TEX.ground(), roughness: 1, envMapIntensity: .25, userData: { kind: 'gravel', rep: [80, 80] } }),
+  pad: new THREE.MeshStandardMaterial({ map: TEX.concrete(2, 2), roughness: .95, userData: { kind: 'concrete', rep: [3, 2] } }),
   insul: new THREE.MeshStandardMaterial({ color: 0xe9ecee, roughness: .55, metalness: .15 }),
   steel: new THREE.MeshStandardMaterial({ color: 0x9aa6b0, roughness: .35, metalness: .75 }),
   dark: new THREE.MeshStandardMaterial({ color: 0x4b5660, roughness: .5, metalness: .6 }),
@@ -299,7 +308,11 @@ function addUnit(key, group, info, labelPos) {
   }
 }
 function cyl(r, h, mat, seg = 32) { return shade(new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, seg), mat)); }
-function box(w, h, d, mat) { return shade(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat)); }
+function box(w, h, d, mat) {           // boxes larger than 25 cm get rounded edges, like real fabricated parts
+  const m = Math.min(w, h, d);
+  const g = m >= .25 ? new RoundedBoxGeometry(w, h, d, 2, Math.min(.06, m / 6)) : new THREE.BoxGeometry(w, h, d);
+  return shade(new THREE.Mesh(g, mat));
+}
 function head(r, mat, up = true) {
   const g = new THREE.SphereGeometry(r, 32, 16, 0, Math.PI * 2, up ? 0 : Math.PI / 2, Math.PI / 2);
   const m = shade(new THREE.Mesh(g, mat)); m.scale.y = 0.5; return m;
@@ -466,12 +479,12 @@ reboiler('RB8', trayY(8), 'RB8 · bottom reboiler', 'External heat duty Qreb, a 
   const g = new THREE.Group();
   const paint = (map, rough = .5) => new THREE.MeshStandardMaterial({ map, roughness: rough, metalness: .08, envMapIntensity: .9 });
   const legMat = new THREE.MeshStandardMaterial({ color: 0x9aa3aa, roughness: .45, metalness: .6 });
-  const fireproof = new THREE.MeshStandardMaterial({ map: TEX.concrete(1, 1), roughness: .95 });
+  const fireproof = new THREE.MeshStandardMaterial({ map: TEX.concrete(1, 1), roughness: .95, userData: { kind: 'concrete', rep: [1, 1] } });
   const galv = new THREE.MeshStandardMaterial({ color: 0xb8bec3, roughness: .35, metalness: .8 });
   const grating = new THREE.MeshStandardMaterial({ color: 0x8d969d, roughness: .6, metalness: .6 });
   const yellowRail = new THREE.MeshStandardMaterial({ color: 0xe3b22d, roughness: .5, metalness: .2 });
   const valveMat = new THREE.MeshStandardMaterial({ color: 0x2f5d8a, roughness: .5, metalness: .4 });
-  const concreteMat = new THREE.MeshStandardMaterial({ map: TEX.concrete(6, 2), roughness: .95 });
+  const concreteMat = new THREE.MeshStandardMaterial({ map: TEX.concrete(6, 2), roughness: .95, userData: { kind: 'concrete', rep: [6, 2] } });
 
   const tube = (pts, r, mat, closed = false) => {
     const c = new THREE.CatmullRomCurve3(pts, closed);
@@ -495,7 +508,7 @@ reboiler('RB8', trayY(8), 'RB8 · bottom reboiler', 'External heat duty Qreb, a 
   };
   function bund(x0, x1, z0, z1) {
     const w = x1 - x0, d = z1 - z0;
-    const floor = shade(new THREE.Mesh(new THREE.BoxGeometry(w, .08, d), new THREE.MeshStandardMaterial({ map: TEX.gravel(w / 6, d / 6), roughness: 1 })));
+    const floor = shade(new THREE.Mesh(new THREE.BoxGeometry(w, .08, d), new THREE.MeshStandardMaterial({ map: TEX.gravel(w / 6, d / 6), roughness: 1, userData: { kind: 'gravel', rep: [w / 2, d / 2] } })));
     floor.position.set((x0 + x1) / 2, .04, (z0 + z1) / 2); g.add(floor);
     const h = 1.1, t = .35;
     for (const [bx, bz, bw, bd] of [[(x0 + x1) / 2, z0, w, t], [(x0 + x1) / 2, z1, w, t], [x0, (z0 + z1) / 2, t, d], [x1, (z0 + z1) / 2, t, d]]) {
@@ -687,7 +700,7 @@ reboiler('RB8', trayY(8), 'RB8 · bottom reboiler', 'External heat duty Qreb, a 
     const len = 3000; roadTex.repeat.set(1, len / 12);
     const road = new THREE.Mesh(new THREE.PlaneGeometry(7, len), new THREE.MeshStandardMaterial({ map: roadTex, roughness: .9 }));
     road.rotation.x = -Math.PI / 2; road.position.set(0, .03, F.z1 + len / 2); road.receiveShadow = true; scene.add(road);
-    const sh = new THREE.Mesh(new THREE.PlaneGeometry(11, len), new THREE.MeshStandardMaterial({ map: TEX.gravel(2, len / 6), roughness: 1 }));
+    const sh = new THREE.Mesh(new THREE.PlaneGeometry(11, len), new THREE.MeshStandardMaterial({ map: TEX.gravel(2, len / 6), roughness: 1, userData: { kind: 'gravel', rep: [5, len / 2] } }));
     sh.rotation.x = -Math.PI / 2; sh.position.set(0, .025, F.z1 + len / 2); sh.receiveShadow = true; scene.add(sh);
   }
 
@@ -901,18 +914,66 @@ function placeFlows(t) {
     f.inst.instanceMatrix.needsUpdate = true;
   }
 }
+// ---------- realism: real PBR textures (CC0, Poly Haven), HDR reflections, post-processing ----------
+const TL = new THREE.TextureLoader(), ANISO = renderer.capabilities.getMaxAnisotropy();
+const tex = (name, srgb, rep = [1, 1]) => { const t = TL.load('./textures/' + name); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = ANISO; t.repeat.set(...rep); if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t; };
+const paintNor = tex('blue_metal_plate_nor.jpg', false, [3, 3]), paintRough = tex('blue_metal_plate_rough.jpg', false, [3, 3]);
+const blueDiff = tex('blue_metal_plate_diff.jpg', true, [2, 2]);
+scene.traverse(o => {
+  const m = o.material; if (!o.isMesh || !m || !m.isMeshStandardMaterial || m.userData.upg) return;
+  m.userData.upg = true; const k = m.userData.kind, rep = m.userData.rep || [2, 2];
+  if (k === 'concrete' || k === 'gravel') {
+    const b = k === 'concrete' ? 'concrete_floor_worn_001' : 'gravel_concrete_03';
+    m.map = tex(b + '_diff.jpg', true, rep); m.normalMap = tex(b + '_nor.jpg', false, rep); m.roughnessMap = tex(b + '_rough.jpg', false, rep);
+    m.roughness = 1; m.color.set(k === 'concrete' ? 0xd8d4cc : 0xe6e3dc);
+  } else if (m.metalness >= .2 && !m.transparent) {     // painted steel, cladding, casings: fine scratches and uneven gloss
+    m.normalMap = paintNor; m.normalScale.set(.35, .35); m.roughnessMap = paintRough;
+    m.roughness = Math.min(1, m.roughness * 1.3);
+    if (m === M.paintBlue) { m.map = blueDiff; m.color.set(0xffffff); }
+  } else return;
+  m.needsUpdate = true;
+});
+// reflections from a real outdoor HDR sky (not shown as background; the visible sky stays the modelled one)
+new RGBELoader().load('./textures/sky_reflections_1k.hdr', hdr => {
+  hdr.mapping = THREE.EquirectangularReflectionMapping;
+  scene.environment = new THREE.PMREMGenerator(renderer).fromEquirectangular(hdr).texture; hdr.dispose();
+});
+// post-processing: ground-truth ambient occlusion, subtle bloom on highlights, SMAA anti-aliasing
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const gtao = new GTAOPass(scene, camera, innerWidth, innerHeight);
+gtao.updateGtaoMaterial({ radius: .6, distanceExponent: 1.4, thickness: 1, scale: 1, samples: 16 });
+gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
+gtao.blendIntensity = .75;
+composer.addPass(gtao);
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), .12, .35, .93));
+composer.addPass(new SMAAPass(innerWidth * renderer.getPixelRatio(), innerHeight * renderer.getPixelRatio()));
+composer.addPass(new OutputPass());
+// quality switch: high (post-processing) on desktops, low on phones; ?quality=high|low forces it.
+// High drops to low automatically if the first seconds run below ~22 fps.
+const qParam = new URLSearchParams(location.search).get('quality');
+let hq = qParam ? qParam === 'high' : !(innerWidth <= 640 || /Mobi|Android/i.test(navigator.userAgent));
+const bQ = document.getElementById('bQuality');
+const setQ = on => { hq = on; bQ.setAttribute('aria-pressed', on); bQ.textContent = on ? 'High quality' : 'Fast mode'; };
+setQ(hq); bQ.onclick = () => setQ(!hq);
+let probe = qParam ? null : { n: 0, t0: 0 };
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 function loop() {
   requestAnimationFrame(loop);
   if (flowOn) placeFlows(reduced ? 0 : clock.getElapsedTime());
   controls.update();
   if (window.__waves && !reduced) window.__waves.offset.set(clock.getElapsedTime() * .004, clock.getElapsedTime() * .0025);
-  renderer.render(scene, camera); labelRenderer.render(scene, camera);
+  if (probe && hq) {                       // one-off frame-rate probe after load
+    const now = performance.now(); if (probe.n === 30) probe.t0 = now;
+    if (++probe.n === 90) { if ((now - probe.t0) / 60 > 45) setQ(false); probe = null; }
+  }
+  if (hq) composer.render(); else renderer.render(scene, camera);
+  labelRenderer.render(scene, camera);
 }
 placeFlows(0); loop();
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight); labelRenderer.setSize(innerWidth, innerHeight);
+  renderer.setSize(innerWidth, innerHeight); labelRenderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
 });
 window.__ready = true;
 window.plant = { camera, controls };
