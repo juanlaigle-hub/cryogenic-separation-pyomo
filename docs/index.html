@@ -45,6 +45,18 @@ h1{font-size:18px;line-height:1.2;margin:0 0 6px;text-wrap:balance}
 .hint{position:fixed;right:16px;bottom:16px;font-size:12px;color:var(--muted);background:var(--panel);border:1px solid var(--line);
   border-radius:8px;padding:6px 10px}
 .collapse{display:none}
+.walkhud{position:fixed;inset:0;pointer-events:none;display:none}
+.walkhud.on{display:block}
+.cross{position:absolute;left:50%;top:50%;width:18px;height:18px;margin:-9px 0 0 -9px}
+.cross:before,.cross:after{content:"";position:absolute;background:rgba(255,255,255,.9);box-shadow:0 0 2px rgba(0,0,0,.6)}
+.cross:before{left:8px;top:0;width:2px;height:18px}.cross:after{top:8px;left:0;height:2px;width:18px}
+.aim{position:absolute;left:50%;top:calc(50% + 18px);transform:translateX(-50%);font-size:12px;font-weight:600;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.8);max-width:min(520px,90vw);text-align:center}
+.walkbar{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:8px;align-items:center;pointer-events:auto;
+  background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:12px;color:var(--muted)}
+.stick{position:absolute;left:24px;bottom:72px;width:120px;height:120px;border-radius:50%;background:rgba(255,255,255,.18);border:2px solid rgba(255,255,255,.5);pointer-events:auto;touch-action:none;display:none}
+.stick i{position:absolute;left:40px;top:40px;width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.75)}
+.touchdev .stick{display:block}
+body.walking .panel{display:none}body.walking .hint{display:none}
 @media (max-width:640px){
   .panel{top:auto;bottom:12px;left:12px;right:12px;width:auto;max-height:45vh;padding:12px}
   .hint{display:none}
@@ -67,6 +79,7 @@ h1{font-size:18px;line-height:1.2;margin:0 0 6px;text-wrap:balance}
       <button class="btn" id="bLabels" aria-pressed="true">Labels</button>
       <button class="btn" id="bReal" aria-pressed="true">Realistic piping</button>
       <button class="btn" id="bQuality" aria-pressed="true">High quality</button>
+      <button class="btn" id="bWalk" aria-pressed="false">Walk through</button>
       <button class="btn" id="bRotate" aria-pressed="false">Auto-rotate</button>
       <button class="btn" id="bReset">Reset view</button>
     </div>
@@ -77,10 +90,17 @@ h1{font-size:18px;line-height:1.2;margin:0 0 6px;text-wrap:balance}
 </aside>
 <div class="tip" id="tip"></div>
 <div class="hint">Drag to rotate · scroll to zoom · right-drag to pan</div>
+<div class="walkhud" id="walkhud">
+  <div class="cross"></div><div class="aim" id="aim"></div>
+  <div class="stick" id="stick"><i></i></div>
+  <div class="walkbar"><span id="walkhelp">WASD / arrows to walk · mouse to look · Shift to run · click a unit for details · Esc to pause</span>
+    <button class="btn" id="bExitWalk">Exit walk</button></div>
+</div>
 
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
+import { PointerLockControls } from './vendor/PointerLockControls.js';
 import { CSS2DRenderer, CSS2DObject } from './vendor/CSS2DRenderer.js';
 import { RoomEnvironment } from './vendor/RoomEnvironment.js';
 import { Sky } from './vendor/Sky.js';
@@ -1003,7 +1023,7 @@ function pick(ev) {
 }
 const showInfo = key => { const i = units[key].info; infoEl.innerHTML = `<h2>${i.title}</h2><p>${i.body}</p>`; };
 renderer.domElement.addEventListener('pointermove', ev => {
-  if (ev.pointerType !== 'mouse') return;
+  if (ev.pointerType !== 'mouse' || walk.on) return;
   const key = pick(ev); setHover(key);
   if (key) { tip.textContent = units[key].info.title; tip.style.left = ev.clientX + 14 + 'px'; tip.style.top = ev.clientY + 12 + 'px'; tip.style.opacity = 1; }
   else tip.style.opacity = 0;
@@ -1011,7 +1031,7 @@ renderer.domElement.addEventListener('pointermove', ev => {
 let downAt = null;
 renderer.domElement.addEventListener('pointerdown', ev => downAt = [ev.clientX, ev.clientY]);
 renderer.domElement.addEventListener('pointerup', ev => {
-  if (!downAt || Math.hypot(ev.clientX - downAt[0], ev.clientY - downAt[1]) > 5) return;
+  if (walk.on || !downAt || Math.hypot(ev.clientX - downAt[0], ev.clientY - downAt[1]) > 5) return;
   const key = pick(ev); if (key) { showInfo(key); setHover(key); }
 });
 
@@ -1071,11 +1091,107 @@ const bQ = document.getElementById('bQuality');
 const setQ = on => { hq = on; bQ.setAttribute('aria-pressed', on); bQ.textContent = on ? 'High quality' : 'Fast mode'; };
 setQ(hq); bQ.onclick = () => setQ(!hq);
 let probe = qParam ? null : { n: 0, t0: 0 };
+// ---------- walk-through mode: first person at eye height (1.7 m), with collisions ----------
+const walk = { on: false, keys: {}, vel: new THREE.Vector3(), colliders: null, saved: null, look: { yaw: 0, pitch: 0 }, stick: { x: 0, y: 0 } };
+const EYE = 1.7, BODY = .35;
+const plc = new PointerLockControls(camera, renderer.domElement);
+const isTouch = matchMedia('(pointer: coarse)').matches;
+const hud = document.getElementById('walkhud'), aimEl = document.getElementById('aim');
+if (isTouch) { hud.classList.add('touchdev'); document.getElementById('walkhelp').textContent = 'Left stick to walk · drag to look · tap a unit for details'; }
+function buildColliders() {           // footprints of everything a person would bump into (0.2-1.8 m above ground)
+  const list = [], b = new THREE.Box3();
+  scene.traverse(o => {
+    if (!o.isMesh || o.isInstancedMesh || o.material?.transparent || o === sky) return;
+    b.setFromObject(o); if (b.isEmpty()) return;
+    const w = b.max.x - b.min.x, d = b.max.z - b.min.z;
+    if (w > 60 || d > 60) return;                        // terrain, sea, roads, plot
+    if (b.max.y < .2 || b.min.y > 1.9) return;          // below the shins or above the head
+    list.push({ x0: b.min.x, x1: b.max.x, z0: b.min.z, z1: b.max.z, top: b.max.y, low: b.max.y <= .45 });
+  });
+  return list;
+}
+function groundAt(x, z) {             // terrain, or the top of a pad/plinth you can step onto
+  let h = Math.max(0, terrainH(x, z));
+  for (const c of walk.colliders) if (c.low && x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1) h = Math.max(h, c.top);
+  return h;
+}
+const blockedAt = (x, z) => walk.colliders.some(c => !c.low && x > c.x0 - BODY && x < c.x1 + BODY && z > c.z0 - BODY && z < c.z1 + BODY);
+let sky = null; scene.traverse(o => { if (o.isMesh && o.material?.uniforms?.sunPosition) sky = o; });
+function enterWalk() {
+  if (!walk.colliders) walk.colliders = buildColliders();
+  walk.saved = { pos: camera.position.clone(), target: controls.target.clone(), fov: camera.fov };
+  controls.enabled = false; walk.on = true; document.body.classList.add('walking'); hud.classList.add('on');
+  camera.fov = 62; camera.near = .1; camera.updateProjectionMatrix();
+  camera.position.set(0, groundAt(0, 34) + EYE, 34);            // at the gate, facing the plant
+  walk.look.yaw = 0; walk.look.pitch = -.03; applyLook();
+  setHover(null); tip.style.opacity = 0;
+  walk.labelsWere = labels[0]?.visible; labels.forEach(l => l.visible = false);   // the crosshair names units instead
+  if (!isTouch) plc.lock();
+  document.getElementById('bWalk').setAttribute('aria-pressed', 'true');
+}
+function exitWalk() {
+  if (!walk.on) return;
+  walk.on = false; document.body.classList.remove('walking'); hud.classList.remove('on');
+  if (plc.isLocked) plc.unlock();
+  camera.fov = walk.saved.fov; camera.near = .5; camera.updateProjectionMatrix();
+  camera.position.copy(walk.saved.pos); controls.target.copy(walk.saved.target); controls.enabled = true;
+  labels.forEach(l => l.visible = walk.labelsWere !== false); aimEl.textContent = '';
+  document.getElementById('bWalk').setAttribute('aria-pressed', 'false');
+}
+function applyLook() { camera.rotation.set(walk.look.pitch, walk.look.yaw, 0, 'YXZ'); }
+document.getElementById('bWalk').onclick = () => walk.on ? exitWalk() : enterWalk();
+document.getElementById('bExitWalk').onclick = exitWalk;
+plc.addEventListener('change', () => { const e = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ'); walk.look.yaw = e.y; walk.look.pitch = e.x; });
+renderer.domElement.addEventListener('click', () => { if (walk.on && !isTouch && !plc.isLocked) plc.lock(); });
+addEventListener('keydown', e => { if (walk.on) { walk.keys[e.code] = true; if (e.code === 'KeyQ') exitWalk(); } });
+addEventListener('keyup', e => { walk.keys[e.code] = false; });
+// touch: left stick to move, drag elsewhere to look
+{
+  const st = document.getElementById('stick'), knob = st.querySelector('i'); let sid = null, lid = null, last = null;
+  st.addEventListener('pointerdown', e => { sid = e.pointerId; st.setPointerCapture(sid); });
+  st.addEventListener('pointermove', e => { if (e.pointerId !== sid) return; const r = st.getBoundingClientRect();
+    let x = (e.clientX - r.left - 60) / 50, y = (e.clientY - r.top - 60) / 50; const m = Math.hypot(x, y); if (m > 1) { x /= m; y /= m; }
+    walk.stick.x = x; walk.stick.y = y; knob.style.transform = `translate(${x * 40}px,${y * 40}px)`; });
+  const end = e => { if (e.pointerId === sid) { sid = null; walk.stick.x = walk.stick.y = 0; knob.style.transform = ''; } };
+  st.addEventListener('pointerup', end); st.addEventListener('pointercancel', end);
+  let first = null;
+  renderer.domElement.addEventListener('pointerdown', e => { if (walk.on && isTouch && lid === null) { lid = e.pointerId; last = [e.clientX, e.clientY]; first = last.slice(); } });
+  renderer.domElement.addEventListener('pointermove', e => { if (!walk.on || e.pointerId !== lid) return;
+    walk.look.yaw -= (e.clientX - last[0]) * .005; walk.look.pitch = Math.max(-1.3, Math.min(1.3, walk.look.pitch - (e.clientY - last[1]) * .005));
+    last = [e.clientX, e.clientY]; applyLook(); });
+  renderer.domElement.addEventListener('pointerup', e => { if (e.pointerId !== lid) return; lid = null;
+    if (first && Math.hypot(e.clientX - first[0], e.clientY - first[1]) < 8 && walk.aim) { const i = units[walk.aim].info; aimEl.textContent = i.title + ' — ' + i.body; } });   // a tap shows the details
+}
+const walkClock = new THREE.Clock(), centre = new THREE.Vector2(0, 0);
+let aimTimer = 0;
+function stepWalk(fixedDt) {
+  const dt = fixedDt ?? Math.min(.05, walkClock.getDelta()); if (!walk.on) return;
+  const k = walk.keys, run = k.ShiftLeft || k.ShiftRight ? 4.2 : 1.6;
+  let f = (k.KeyW || k.ArrowUp ? 1 : 0) - (k.KeyS || k.ArrowDown ? 1 : 0) - walk.stick.y;
+  let r = (k.KeyD || k.ArrowRight ? 1 : 0) - (k.KeyA || k.ArrowLeft ? 1 : 0) + walk.stick.x;
+  const m = Math.hypot(f, r); if (m > 1) { f /= m; r /= m; }
+  const yaw = walk.look.yaw, fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)), right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+  const move = fwd.multiplyScalar(f * run * dt).add(right.multiplyScalar(r * run * dt));
+  const p = camera.position;
+  // slide along obstacles: try x and z separately; never above 0.45 m steps
+  const g0 = groundAt(p.x, p.z);
+  const tryMove = (nx, nz) => !blockedAt(nx, nz) && groundAt(nx, nz) - g0 < .5;
+  if (tryMove(p.x + move.x, p.z)) p.x += move.x;
+  if (tryMove(p.x, p.z + move.z)) p.z += move.z;
+  const target = groundAt(p.x, p.z) + EYE; p.y += (target - p.y) * Math.min(1, dt * 10);
+  if ((aimTimer += dt) > .15) {        // name of the unit under the crosshair
+    aimTimer = 0; ray.setFromCamera(centre, camera); ray.far = 40;
+    const hit = ray.intersectObjects(pickables.filter(o => o.visible && (!o.parent || o.parent.visible)), false)[0];
+    const key = hit?.object.userData.unit || null; aimEl.textContent = key ? units[key].info.title : ''; walk.aim = key; ray.far = Infinity;
+  }
+}
+// click (or tap) while walking shows the details of the unit under the crosshair in a toast
+renderer.domElement.addEventListener('mousedown', () => { if (walk.on && plc.isLocked && walk.aim) { const i = units[walk.aim].info; aimEl.textContent = i.title + ' — ' + i.body; } });
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 function loop() {
   requestAnimationFrame(loop);
   if (flowOn) placeFlows(reduced ? 0 : clock.getElapsedTime());
-  controls.update();
+  if (walk.on) stepWalk(); else { walkClock.getDelta(); controls.update(); }
   if (window.__waves && !reduced) window.__waves.offset.set(clock.getElapsedTime() * .004, clock.getElapsedTime() * .0025);
   if (probe && hq) {                       // one-off frame-rate probe after load
     const now = performance.now(); if (probe.n === 30) probe.t0 = now;
@@ -1090,7 +1206,7 @@ addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight); labelRenderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
 });
 window.__ready = true;
-window.plant = { camera, controls };
+window.plant = { camera, controls, enterWalk, exitWalk, walk, simulate: (sec) => { for (let t = 0; t < sec; t += .05) stepWalk(.05); } };
 </script>
 </body>
 </html>
